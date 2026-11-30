@@ -1,4 +1,5 @@
 import { AppError } from "../../utils/errors.js";
+import { reserveImmediatePixPayout } from "../payouts/payout.service.js";
 import { EARNINGS_HOLD_MS } from "./order-earnings.service.js";
 import {
   createEarningsReleaseRepository,
@@ -226,9 +227,14 @@ export async function releaseDueCommercialSettlements({
 
   for (const transaction of due) {
     try {
-      const result = await earningsReleaseRepository.transaction((repository, database) =>
-        releaseCommercialSettlement(database, transaction.id, { now }),
-      );
+      const result = await earningsReleaseRepository.transaction(async (_repository, database) => {
+        const release = await releaseCommercialSettlement(database, transaction.id, { now });
+        if (release.released) {
+          // Commit the release and its payout together. The payout worker sends after commit.
+          await reserveImmediatePixPayout(database, transaction.id);
+        }
+        return release;
+      });
 
       if (result.released) {
         released.push(result);

@@ -23,6 +23,16 @@ test("Sicredi e principal; indisponibilidade nunca seleciona Asaas automaticamen
 test("credenciais Multipag nao habilitam recebimentos sem configuracao Pix", () => {
   assert.throws(() => selectPaymentGateway("receive", { ...config, SICREDI_PIX_CLIENT_ID: "" }), /selecionado indisponivel/);
 });
+
+test("saque respeita a chave específica inclusive no despacho, com compatibilidade para instalações anteriores", () => {
+  const record = { gateway: "SICREDI", gateway_ambiente: "sandbox" };
+  assert.equal(selectPaymentGateway("withdrawal", config), "SICREDI");
+  for (const enabled of [true, false]) {
+    const source = { ...config, SICREDI_MULTIPAG_TRANSFER_ENABLED: String(!enabled), SICREDI_MULTIPAG_WITHDRAWAL_ENABLED: String(enabled) };
+    assert.equal(isStoredTransferGatewayEnabled(record, source, "withdrawal"), enabled);
+    assert.equal(isStoredTransferGatewayEnabled(record, source), !enabled);
+  }
+});
 test("nao mistura ambientes nem habilita Sandbox no app implicitamente", () => {
   assert.equal(gatewayAvailability("receive", { ...config, SICREDI_PIX_ENV: "production" }).SICREDI, false);
   assert.throws(() => selectPaymentGateway("transfer", { ...config, SICREDI_APP_SANDBOX_ENABLED: "false" }));

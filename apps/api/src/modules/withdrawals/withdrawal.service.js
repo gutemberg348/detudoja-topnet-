@@ -364,8 +364,9 @@ async function confirmWithdrawal(withdrawalId, transfer = {}) {
 }
 
 export async function getWithdrawalOverview(userId) {
-  const [settings, account, wallets, withdrawals] = await Promise.all([
+  const [settings, user, account, wallets, withdrawals] = await Promise.all([
     getWithdrawalSettings(),
+    withdrawalRepository.findUser({ where: { id: userId }, select: { nivel_kyc: true, kyc: { select: { status: true } } } }),
     withdrawalRepository.findBankAccount({
       where: { excluido_em: null, principal: true, usuario_id: userId },
     }),
@@ -394,7 +395,8 @@ export async function getWithdrawalOverview(userId) {
           status: account.status,
         }
       : null,
-    settings,
+    settings: { ...settings, gatewayAvailable: isPixGatewayEnabled("withdrawal") },
+    identityVerified: user?.nivel_kyc === "TIER_2" && user?.kyc?.status === "APROVADO",
     wallets: wallets.map((wallet) => ({
       availableCents: cents(wallet.saldo_disponivel_centavos),
       code: wallet.tipo_carteira.codigo,
@@ -405,21 +407,10 @@ export async function getWithdrawalOverview(userId) {
   };
 }
 
-export async function requestWithdrawal(userId, data) {
+export async function requestWithdrawal(userId, data, { submitApproved = submitApprovedWithdrawal } = {}) {
   const settings = await getWithdrawalSettings();
-  if (!settings.enabled) throw new AppError("Saques estao temporariamente indisponiveis", 503);
-  if (!settings.manualApproval && !isPixGatewayEnabled("transfer")) {
-    throw new AppError("Gateway Pix indisponivel para saque automatico", 503);
-  }
-
   const amount = Number(data.amountCents);
   const requestedSources = normalizeWithdrawalSources(data);
-  if (amount < settings.minimumCents || amount > settings.maximumCents) {
-    throw new AppError("O valor esta fora dos limites permitidos para saque", 400);
-  }
-  if (settings.fixedFeeCents >= amount) {
-    throw new AppError("O valor precisa ser maior que a taxa de saque", 400);
-  }
 
   let outcome;
   try {
@@ -436,6 +427,14 @@ export async function requestWithdrawal(userId, data) {
         assertSameWithdrawalRequest(duplicate, data);
         return { created: false, withdrawal: duplicate };
       }
+      if (!settings.enabled) throw new AppError("Saques estao temporariamente indisponiveis", 503);
+      if (!settings.manualApproval && !isPixGatewayEnabled("withdrawal")) {
+        throw new AppError("Gateway Pix indisponivel para saque automatico", 503);
+      }
+      if (amount < settings.minimumCents || amount > settings.maximumCents) {
+        throw new AppError("O valor esta fora dos limites permitidos para saque", 400);
+      }
+      if (settings.fixedFeeCents >= amount) throw new AppError("O valor precisa ser maior que a taxa de saque", 400);
 
       const user = await repository.findUser({
         include: { kyc: true },
@@ -571,7 +570,7 @@ export async function requestWithdrawal(userId, data) {
 
   if (outcome.created) {
     emitWalletUpdated({ userIds: [userId] });
-    if (!settings.manualApproval) await submitApprovedWithdrawal(outcome.withdrawal.id);
+    if (!settings.manualApproval) await submitApproved(outcome.withdrawal.id);
   }
   const current = outcome.created && !settings.manualApproval
     ? await withdrawalRepository.findWithdrawalUnique({ include: withdrawalInclude, where: { id: outcome.withdrawal.id } })
@@ -612,7 +611,7 @@ export async function approveWithdrawal(adminId, withdrawalId) {
   const id = parseWithdrawalId(withdrawalId);
   const selected = await withdrawalRepository.findWithdrawalUnique({ where: { id } });
   if (!selected) throw new AppError("Saque nao encontrado", 404);
-  if (!isStoredTransferGatewayEnabled(selected)) throw new AppError("Gateway do saque indisponivel para envio", 503);
+  if (!withdrawalGatewayEnabled(selected)) throw new AppError("Gateway do saque indisponivel para envio", 503);
   const claimed = await withdrawalRepository.updateWithdrawals({
     data: { aprovado_em: new Date(), aprovado_por_admin_id: adminId, status: "APROVADO" },
     where: { id, status: { in: ["SOLICITADO", "EM_ANALISE"] } },
@@ -642,7 +641,11 @@ export async function rejectWithdrawal(adminId, withdrawalId, reason) {
   return { withdrawal: serializeWithdrawal(complete) };
 }
 
-export async function submitApprovedWithdrawal(withdrawalId, { sendTransfer = createSicrediTransfer, gatewayEnabled = isStoredTransferGatewayEnabled } = {}) {
+function withdrawalGatewayEnabled(record) {
+  return isStoredTransferGatewayEnabled(record, undefined, "withdrawal");
+}
+
+export async function submitApprovedWithdrawal(withdrawalId, { sendTransfer = createSicrediTransfer, gatewayEnabled = withdrawalGatewayEnabled } = {}) {
   const selected = await withdrawalRepository.findWithdrawalUnique({ where: { id: withdrawalId } });
   if (!selected || selected.status !== "APROVADO" || !gatewayEnabled(selected)) return null;
   const claimed = await withdrawalRepository.updateWithdrawals({
@@ -657,7 +660,7 @@ export async function submitApprovedWithdrawal(withdrawalId, { sendTransfer = cr
   });
   let dispatched = false;
   try {
-    const transfer = withdrawal.gateway === "SICREDI" ? await sendTransfer(withdrawal) : await createAsaasPixTransfer({
+    const transfer = withdrawal.gateway === "SICREDI" ? await sendTransfer(withdrawal, "withdrawal") : await createAsaasPixTransfer({
       description: `Saque Brasil Cashback ${withdrawal.referencia_externa}`,
       externalReference: withdrawal.referencia_externa,
       operationType: "PIX",

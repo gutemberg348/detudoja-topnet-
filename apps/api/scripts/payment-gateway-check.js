@@ -5,21 +5,23 @@ import { sicrediMultipagConfigFromEnv } from "../src/modules/payments/sicredi/si
 import { readSicrediMtls } from "../src/modules/payments/sicredi/sicredi.transport.js";
 
 const args = process.argv.slice(2);
-if (args.some((arg) => !["--receive", "--ledger"].includes(arg))) {
-  console.error("Uso: check:gateways [--receive] [--ledger]");
+if (args.some((arg) => !["--receive", "--withdrawal", "--ledger"].includes(arg)) || (args.includes("--receive") && args.includes("--withdrawal"))) {
+  console.error("Uso: check:gateways [--receive | --withdrawal] [--ledger]");
   process.exit(1);
 }
 // Read-only diagnostics. --ledger also checks the database, never bank APIs.
 console.log("[gateways] Ambiente:", gatewayEnvironment());
 console.log("[gateways] Selecao manual:", configuredPaymentGateway(), "Fallback automatico: desabilitado.");
-for (const capability of args.includes("--receive") ? ["receive"] : ["receive", "transfer"]) {
+const flows = { receive: "checkout/QR/depositos", withdrawal: "saques", transfer: "repasses" };
+const capabilities = args.includes("--receive") ? ["receive"] : args.includes("--withdrawal") ? ["withdrawal"] : Object.keys(flows);
+for (const capability of capabilities) {
   const available = gatewayAvailability(capability);
   let selected = "INDISPONIVEL";
   try { selected = selectPaymentGateway(capability); } catch { process.exitCode = 1; }
-  console.log("[gateways]", { fluxo: capability === "receive" ? "checkout/QR/depositos" : "saques/repasses", selected, configured: available });
+  console.log("[gateways]", { fluxo: flows[capability], selected, configured: available });
   if (!available.SICREDI) {
-    const transfer = capability === "transfer";
-    const config = transfer ? sicrediMultipagConfigFromEnv() : sicrediPixConfigFromEnv();
+    const transfer = capability !== "receive";
+    const config = transfer ? sicrediMultipagConfigFromEnv(process.env, capability) : sicrediPixConfigFromEnv();
     const required = transfer
       ? ["PAYMENTS_ENVIRONMENT", "SICREDI_MULTIPAG_CLIENT_ID", "SICREDI_MULTIPAG_CLIENT_SECRET",
         "SICREDI_MULTIPAG_CONTA", "SICREDI_MULTIPAG_COOPERATIVA", "SICREDI_MULTIPAG_DOCUMENTO"]

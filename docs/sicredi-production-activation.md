@@ -94,6 +94,31 @@ Para habilitar saidas Sicredi e preciso configurar e validar o Multipag de
 producao separadamente. A chave Pix/Client ID da API de recebimento nao substitui
 essa habilitacao. Nenhum APK novo e necessario para a troca de gateway na API.
 
+### Ativar saques com a conta Multipag validada na VPS
+
+Com o Sicredi já selecionado em produção, a opção `--saques` lê o par de credenciais
+de `testes/multipag/.env` e a cooperativa, a conta com DV e o documento pagador de
+`testes/multipag/pix-pf/.env`. Cada saque usa a chave do titular cadastrada no app.
+Essa opção habilita os saques e preserva a configuração existente dos repasses.
+Ao reaplicar o configurador de recebimentos sem `--saques`, os envios são desabilitados.
+
+Após atualizar o checkout na VPS, execute:
+
+```bash
+cd /var/www/brasil/detudoja-topnet- && \
+node docker/configure-sicredi-production.js --saques --apply && \
+docker compose -f docker-compose.yml -f docker-compose.sicredi.yml build api && \
+docker compose -f docker-compose.yml -f docker-compose.sicredi.yml run --rm --no-deps api npm run check:gateways -w apps/api -- --withdrawal --ledger && \
+docker compose -f docker-compose.yml -f docker-compose.sicredi.yml up -d --no-deps --wait api
+```
+
+O diagnóstico verifica a configuração, a leitura do certificado pelo container e o
+isolamento do banco local. Ao iniciar a API, o worker pode enviar saques já aprovados.
+A política de aprovação, os limites e a taxa continuam definidos no painel. Com
+aprovação manual, o saque aguarda o administrador. Com aprovação automática, a API
+envia o líquido após reservar o saldo. Em caso de resposta incerta, o histórico
+mostra a conciliação até o banco confirmar o destino do valor.
+
 ## Validacao local desta alteracao
 
 Revisao em 28/10/2026: 114 testes passaram, incluindo 14 testes de ledger em

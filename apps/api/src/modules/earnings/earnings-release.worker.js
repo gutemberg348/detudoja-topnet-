@@ -5,7 +5,6 @@ import {
   recordComponentStarting,
   recordComponentSuccess,
 } from "../monitoring/monitoring.service.js";
-import { queueImmediatePixPayout } from "../payouts/payout.service.js";
 import { releaseDueCommercialSettlements } from "./earnings-release.service.js";
 
 const RELEASE_INTERVAL_MS = 60_000;
@@ -25,13 +24,6 @@ async function runReleaseCycle() {
           transactionId: result.transactionId,
           userIds: result.walletUserIds,
         });
-        try {
-          await queueImmediatePixPayout(result.transactionId);
-        } catch (error) {
-          recordComponentFailure("earnings-release-payout", error, {
-            transactionId: result.transactionId,
-          });
-        }
         if (result.service) {
           emitServiceChatUpdated({ ...result.service, reason: "service-funds-released" });
           try {

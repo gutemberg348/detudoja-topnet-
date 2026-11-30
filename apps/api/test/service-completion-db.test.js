@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { prisma } from "../src/config/prisma.js";
 import { markServiceDelivered, confirmServiceCompletion, disputeServiceCompletion, getServiceConversation } from "../src/modules/service-chats/service-chats.service.js";
 import { completeLegacyDeliveredService } from "../src/modules/service-chats/legacy-service-completion.js";
-import { releaseCommercialSettlement } from "../src/modules/earnings/earnings-release.service.js";
+import { releaseCommercialSettlement, releaseDueCommercialSettlements } from "../src/modules/earnings/earnings-release.service.js";
 import { serviceTimeoutRepository } from "../src/modules/service-chats/service-timeout.repository.js";
 import { expireUnattendedServices } from "../src/modules/service-chats/service-timeout.service.js";
 import { ensureUserWallets, getWalletOverview } from "../src/modules/wallet/wallet.service.js";
@@ -41,7 +43,8 @@ test("service completion creates pending earnings and releases without a custome
       } }) : null;
       const charge = await prisma.cobranca.create({ data: {
         codigo_publico: `DTJ-${randomUUID()}`, criador_usuario_id: sellerUser.id, vendedor_id: seller.id,
-        proposta_servico_id: proposal.id, pagamento_id: payment?.id, origem: "PRESENCIAL", titulo: "Test service",
+        proposta_servico_id: proposal.id, pagamento_id: payment?.id,
+        origem: mode === "QR_PRESENCIAL" ? "PRESENCIAL" : "AVULSA", titulo: "Test service",
         valor_centavos: 1000n, status: paid ? "PAGA" : "ATIVA", paga_em: paid ? new Date() : null,
       } });
       return { conversation, proposal, payment, charge };
@@ -142,6 +145,53 @@ test("service completion creates pending earnings and releases without a custome
       assert.equal((await prisma.conversaServico.findUnique({ where: { id: unpaid.conversation.id } })).status, "AGUARDANDO_CONFIRMACAO");
       await expireUnattendedServices();
       assert.equal((await transactionFor(paid)).validada_em.getTime(), transaction.validada_em.getTime());
+    });
+
+    await t.test("liberação por prazo reverte se não puder reservar o repasse e retoma uma única vez", async () => {
+      const data = await fixture({ mode: "QR_PRESENCIAL" });
+      await releaseDueCommercialSettlements({ now: new Date(Date.now() + 24 * 60 * 60 * 1000) });
+      await markServiceDelivered(sellerUser.id, data.conversation.id);
+      const transaction = await transactionFor(data);
+      const now = new Date(transaction.validada_em.getTime() + 24 * 60 * 60 * 1000);
+      const before = await wallet();
+      const failed = await releaseDueCommercialSettlements({ now });
+      assert.equal(failed.failed.find(item => item.transactionId === transaction.id)?.error.statusCode, 428);
+      assert.equal((await transactionFor(data)).status, "VALIDADA");
+      const where = { transacao_comercial_id: transaction.id };
+      assert.equal(await prisma.repassePix.findUnique({ where }), null);
+      const afterFailure = await wallet();
+      assert.equal(afterFailure.saldo_disponivel_centavos, before.saldo_disponivel_centavos);
+      assert.equal(afterFailure.saldo_pendente_centavos, before.saldo_pendente_centavos);
+      assert.equal(await prisma.eventoFinanceiro.count({ where: { ...where, tipo_evento: "SALDO_LIBERADO" } }), 0);
+
+      await prisma.contaBancaria.create({ data: {
+        usuario_id: sellerUser.id, nome_titular: sellerUser.nome, documento_titular: "11111111111",
+        tipo_chave: "EMAIL", chave_pix: sellerUser.email, principal: true, status: "ATIVA",
+      } });
+      const cycles = await Promise.all([releaseDueCommercialSettlements({ now }), releaseDueCommercialSettlements({ now })]);
+      const releases = cycles.flatMap(cycle => cycle.released).filter(item => item.transactionId === transaction.id);
+      assert.equal(releases.length, 1);
+      assert.equal((await transactionFor(data)).status, "LIQUIDADA");
+      const payout = await prisma.repassePix.findUniqueOrThrow({ where });
+      assert.equal(payout.status, "PENDENTE");
+      assert.equal(payout.valor_centavos, 900n);
+      assert.equal(payout.referencia_externa, `DTJ-REPASSE-${transaction.id}`);
+      assert.equal((await wallet()).saldo_pendente_centavos, before.saldo_pendente_centavos - 900n);
+      assert.equal(await prisma.eventoFinanceiro.count({ where: { ...where, tipo_evento: "SALDO_LIBERADO" } }), 1);
+    });
+
+    await t.test("auditoria identifica repasse histórico ausente sem reservar saldo", async () => {
+      const data = await fixture({ mode: "QR_PRESENCIAL" });
+      await markServiceDelivered(sellerUser.id, data.conversation.id);
+      const transaction = await transactionFor(data);
+      await release(transaction.id, new Date(transaction.validada_em.getTime() + 24 * 60 * 60 * 1000));
+      const before = await wallet();
+      const auditPath = fileURLToPath(new URL("../prisma/audit-business.js", import.meta.url));
+      const audit = spawnSync(process.execPath, [auditPath], { encoding: "utf8" });
+      assert.equal(audit.status, 1);
+      assert.match(audit.stdout, new RegExp(`sem registro de repasse: 1[\\s\\S]*?Example IDs: ${transaction.id}(?:\\r?\\n|$)`));
+      assert.equal(await prisma.repassePix.findUnique({ where: { transacao_comercial_id: transaction.id } }), null);
+      assert.equal((await wallet()).saldo_disponivel_centavos, before.saldo_disponivel_centavos);
     });
   } finally { await prisma.$disconnect(); }
 });

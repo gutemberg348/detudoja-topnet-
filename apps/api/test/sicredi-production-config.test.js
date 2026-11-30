@@ -3,10 +3,30 @@ import test from 'node:test';
 import { mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureProduction, prepareProductionEnv } from '../../../docker/configure-sicredi-production.js';
+import { configureProduction, prepareProductionEnv, prepareWithdrawalEnv } from '../../../docker/configure-sicredi-production.js';
+import { selectPaymentGateway } from '../src/modules/payments/payment-gateway.js';
+import { parse } from 'dotenv';
 
 const credentials = 'SICREDI_PIX_TEST_ENV=production\nSICREDI_PIX_TEST_CLIENT_ID=fixture-id\nSICREDI_PIX_TEST_CLIENT_SECRET=fixture-secret\nSICREDI_PIX_TEST_RECEIVING_KEY=receiver@example.com\n';
 const current = '# Keep application settings\nDATABASE_URL=unchanged\nASAAS_API_KEY=$unchanged-secret\nPAYMENTS_PRIMARY_GATEWAY=ASAAS\nPAYMENTS_ENVIRONMENT=sandbox\nPAYMENTS_ENVIRONMENT=sandbox\nSICREDI_MULTIPAG_TRANSFER_ENABLED=true\n';
+
+test('saques usam credenciais e conta de origem testadas, preservam recebimento e mantêm repasses desligados', () => {
+  const env = prepareProductionEnv(current, credentials).text;
+  const credentialsFile = 'SICREDI_MULTIPAG_CLIENT_ID=fixture-prod\nSICREDI_MULTIPAG_CLIENT_SECRET=fixture-outgoing';
+  const payerFile = 'COOPERATIVA=0001\nCONTA_COM_DV=0123456\nDOCUMENTO_PAGADOR=11111111000111\nCHAVE_PIX=destino-privado';
+  const result = prepareWithdrawalEnv(env, credentialsFile, payerFile);
+  const source = parse(result.text);
+  assert.equal(source.SICREDI_MULTIPAG_CONTA, '0123456');
+  assert.equal(source.SICREDI_MULTIPAG_CLIENT_SECRET, 'fixture-outgoing');
+  assert.equal(source.SICREDI_PIX_CLIENT_SECRET, 'fixture-secret');
+  assert.equal(selectPaymentGateway('receive', source), 'SICREDI');
+  assert.equal(selectPaymentGateway('withdrawal', source), 'SICREDI');
+  assert.throws(() => selectPaymentGateway('transfer', source));
+  assert.doesNotMatch(result.text, /destino-privado/);
+  assert.equal(prepareWithdrawalEnv(result.text, credentialsFile, payerFile).text, result.text);
+  assert.throws(() => prepareWithdrawalEnv(env, credentialsFile, payerFile.replace('0123456', 'abc')));
+  assert.throws(() => prepareWithdrawalEnv(current, credentialsFile, payerFile));
+});
 
 test('production config reuses isolated Pix credentials, removes duplicate settings and preserves Asaas', () => {
   const result = prepareProductionEnv(current, credentials);

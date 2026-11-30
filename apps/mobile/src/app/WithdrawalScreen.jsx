@@ -1,7 +1,8 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useFeedback } from "../components/FeedbackProvider";
 import { withdrawalFeedback } from "../utils/action-feedback";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useLiveRefresh } from "../hooks/useLiveRefresh";
 import {
   ActivityIndicator,
   Pressable,
@@ -15,7 +16,7 @@ import { CpfRequirementModal } from "../components/CpfRequirementModal";
 import { PageHeader } from "../components/PageHeader";
 import { ScreenContainer } from "../components/ScreenContainer";
 import { PayoutAccountModal } from "./sell/PayoutAccountModal";
-import { getRealtimeSocket, realtimeEvents } from "../services/realtime";
+import { realtimeEvents } from "../services/realtime";
 import { ApiError } from "../services/api";
 import {
   cancelWithdrawal,
@@ -69,7 +70,7 @@ function requestKey() {
   return `withdrawal-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export function WithdrawalScreen() {
+export function WithdrawalScreen({ navigation }) {
   const { notify } = useFeedback();
   const { session } = useAuthStore();
   const [accountForm, setAccountForm] = useState(initialAccountForm);
@@ -79,17 +80,19 @@ export function WithdrawalScreen() {
   const [sourceAmounts, setSourceAmounts] = useState({});
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingAccount, setIsSavingAccount] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedWalletCodes, setSelectedWalletCodes] = useState([]);
   const idempotencyKeyRef = useRef(requestKey());
+  const submittingRef = useRef(false);
 
   const load = useCallback(async () => {
     if (!session?.accessToken) return;
-    setError("");
     try {
       const response = await getWithdrawalOverview(session.accessToken);
+      setLoadError("");
       setData(response);
       setSelectedWalletCodes((current) => {
         const available = new Set(
@@ -103,22 +106,16 @@ export function WithdrawalScreen() {
             : [];
       });
     } catch (requestError) {
-      setError(requestError.message ?? "Nao foi possivel carregar os saques.");
+      setLoadError(requestError.message ?? "Não foi possível carregar os saques.");
     } finally {
       setIsLoading(false);
     }
   }, [session?.accessToken]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useEffect(() => {
-    const socket = getRealtimeSocket(session?.accessToken);
-    if (!socket) return undefined;
-    socket.on(realtimeEvents.walletUpdated, load);
-    return () => socket.off(realtimeEvents.walletUpdated, load);
-  }, [load, session?.accessToken]);
+  const awaitingResult = data?.withdrawals.some(item =>
+    ["SOLICITADO", "EM_ANALISE", "APROVADO", "PROCESSANDO", "EM_RECONCILIACAO"].includes(item.status));
+  useLiveRefresh({ accessToken: session?.accessToken, events: [realtimeEvents.walletUpdated],
+    onRefresh: load, intervalMs: awaitingResult ? 20000 : 0 });
 
   const selectedWallets = (data?.wallets ?? []).filter((wallet) =>
     selectedWalletCodes.includes(wallet.code),
@@ -136,7 +133,8 @@ export function WithdrawalScreen() {
     0,
   );
   const canSubmit = Boolean(
-    data?.settings.enabled &&
+    data?.settings.enabled && data.identityVerified !== false &&
+    (data.settings.manualApproval || data.settings.gatewayAvailable !== false) && netCents > 0 &&
     data?.account?.status === "ATIVA" &&
     walletSources.length &&
     walletSources.every((source) => source.amountCents > 0) &&
@@ -196,7 +194,8 @@ export function WithdrawalScreen() {
   }
 
   async function submit() {
-    if (!canSubmit) return;
+    if (!canSubmit || submittingRef.current) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
     setError("");
     try {
@@ -213,8 +212,14 @@ export function WithdrawalScreen() {
         setError("O Pix nao foi enviado. Todo o valor voltou para o seu saldo; confira a chave antes de tentar novamente.");
       }
     } catch (requestError) {
-      setError(requestError.message ?? "Nao foi possivel solicitar o saque.");
+      if (requestError.status === 0 || requestError.status >= 500) {
+        setError("Confira o histórico antes de tentar de novo. A confirmação do pedido ainda não chegou.");
+        await load();
+      } else {
+        setError(requestError.message ?? "Não foi possível solicitar o saque.");
+      }
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   }
@@ -267,7 +272,7 @@ export function WithdrawalScreen() {
               : "Cadastre a chave que deseja usar nos saques."}
           </Text>
         </View>
-        <Pressable onPress={openAccount} style={styles.editAccount}>
+        <Pressable accessibilityLabel="Editar chave Pix" onPress={() => openAccount()} style={styles.editAccount}>
           <Ionicons
             color={colors.primaryDark}
             name="create-outline"
@@ -397,10 +402,15 @@ export function WithdrawalScreen() {
         </View>
 
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        {!data?.settings.enabled ? (
+        {loadError ? <AppButton variant="outline" title="Atualizar saques" onPress={load} /> : null}
+        {loadError ? <Text style={styles.error}>{loadError}</Text> : null}
+        {data && (!data.settings.enabled || (!data.settings.manualApproval && data.settings.gatewayAvailable === false)) ? (
           <Text style={styles.warning}>
             Novos saques estao temporariamente pausados.
           </Text>
+        ) : null}
+        {data?.identityVerified === false ? (
+          <AppButton variant="outline" onPress={() => navigation.navigate("KycVerification")} title="Verificar identidade para sacar" />
         ) : null}
         <AppButton
           disabled={!canSubmit}
@@ -520,8 +530,9 @@ function WithdrawalRow({ item, onCancel }) {
           {formatarDinheiro(item.netAmountCents)}
         </Text>
         <Text style={styles.historyMeta}>
-          {item.wallet.name} - taxa {formatarDinheiro(item.feeCents)}
+          {item.walletSources?.map(source => source.name).join(", ") || item.wallet?.name || "Carteira"} · Taxa {formatarDinheiro(item.feeCents)}
         </Text>
+        <Text style={styles.historyMeta}>{item.reference} · {item.pixAccount?.keyMasked}</Text>
         <Text style={styles.historyDate}>
           {new Date(item.createdAt).toLocaleString("pt-BR", {
             dateStyle: "short",

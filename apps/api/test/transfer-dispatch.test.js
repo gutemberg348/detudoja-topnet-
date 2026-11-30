@@ -47,14 +47,23 @@ test('duas tentativas de saque enviam uma vez e timeout nao permite reenvio', as
 
 test('repasse indisponivel nao devolve saldo quando outro processo ganhou o envio', async (t) => {
   t.mock.method(payoutRepository, 'findPayout', async () => ({ id: 7, status: 'PENDENTE', gateway: 'SICREDI' }));
-  t.mock.method(payoutRepository, 'updatePayouts', async () => ({ count: 0 }));
-  t.mock.method(payoutRepository, 'transaction', async () => assert.fail('nao pode devolver reserva de outro processo'));
+  t.mock.method(payoutRepository, 'updatePayouts', async () => assert.fail('nao pode alterar status fora da transacao'));
+  t.mock.method(payoutRepository, 'transaction', async (work) => work({
+    repassePix: {
+      findUnique: async () => ({ id: 7, status: 'PENDENTE' }),
+      updateMany: async ({ where }) => {
+        assert.deepEqual(where.status.in, ['PENDENTE']);
+        return { count: 0 }; // O outro processo mudou o status depois da leitura.
+      },
+    },
+    carteira: { findFirst: async () => assert.fail('nao pode devolver reserva de outro processo') },
+  }));
   assert.equal(await submitPendingPayout(7, { gatewayEnabled: () => false, sendTransfer: async () => assert.fail('nao deve enviar') }), null);
 });
 
 test('worker de repasses com gateway desligado nunca chama o banco', async (t) => {
   t.mock.method(payoutRepository, 'findPayout', async () => ({ id: 7, status: 'PENDENTE', gateway: 'SICREDI' }));
-  t.mock.method(payoutRepository, 'updatePayouts', async ({ where }) => { assert.equal(where.status, 'PENDENTE'); return { count: 1 }; });
+  t.mock.method(payoutRepository, 'updatePayouts', async () => assert.fail('nao pode alterar status fora da transacao'));
   // A concurrent terminal transition also must not restore twice.
   let transactions = 0;
   t.mock.method(payoutRepository, 'transaction', async (work) => {

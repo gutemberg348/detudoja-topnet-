@@ -17,7 +17,7 @@ export function sicrediEndpointsMatchEnvironment(config, environment, capability
   try {
     const api = new URL(config.apiUrl), auth = new URL(config.tokenUrl);
     if ([api, auth].some((url) => url.protocol !== "https:" || url.username || url.password || url.search || url.hash)) return false;
-    if (capability === "transfer") {
+    if (capability === "transfer" || capability === "withdrawal") {
       const sandbox = environment === "sandbox";
       return api.hostname === "mtls-api-parceiro.sicredi.com.br" && auth.hostname === api.hostname
         && api.pathname.replace(/\/$/, "") === (sandbox ? "/sb/multipag-pagamento-sandbox" : "/multipag")
@@ -33,16 +33,16 @@ export function sicrediEndpointsMatchEnvironment(config, environment, capability
 // Selection happens ONCE, before persisting/dispatching an operation. Never
 // invoke another provider from a catch block after a financial request.
 export function gatewayAvailability(capability, source = runtimeConfiguration()) {
-  const config = capability === "transfer"
-    ? sicrediMultipagConfigFromEnv(source) : sicrediPixConfigFromEnv(source);
+  const outgoing = capability === "transfer" || capability === "withdrawal";
+  const config = outgoing ? sicrediMultipagConfigFromEnv(source, capability) : sicrediPixConfigFromEnv(source);
   const environment = environmentFor(source);
-  const sicrediEnvironment = capability === "transfer"
+  const sicrediEnvironment = outgoing
     ? source.SICREDI_MULTIPAG_ENV || "sandbox" : source.SICREDI_PIX_ENV;
-  const enabled = capability === "transfer"
+  const enabled = outgoing
     ? config.transferEnabled : source.SICREDI_PIX_ENABLED === "true";
   const configured = [config.apiUrl, config.tokenUrl, config.clientId, config.clientSecret,
     config.mtls.certPath, config.mtls.keyPath,
-    ...(capability === "transfer" ? [config.conta, config.cooperativa, config.documento] : [config.pixKey]),
+    ...(outgoing ? [config.conta, config.cooperativa, config.documento] : [config.pixKey]),
   ].every((value) => Boolean(String(value ?? "").trim()));
   const asaasEnvironment = /sandbox/i.test(source.ASAAS_API_URL || "https://api-sandbox.asaas.com/v3")
     ? "sandbox" : "production";
@@ -64,7 +64,7 @@ export function configuredPaymentGateway(source = runtimeConfiguration()) {
 
 export function selectPaymentGateway(capability = "receive", source = runtimeConfiguration()) {
   const primary = configuredPaymentGateway(source);
-  if (!["sandbox", "production"].includes(environmentFor(source)) || !["receive", "transfer"].includes(capability)) {
+  if (!["sandbox", "production"].includes(environmentFor(source)) || !["receive", "transfer", "withdrawal"].includes(capability)) {
     throw new AppError("Configuracao de gateways Pix invalida", 503);
   }
   // Legacy PAYMENTS_FALLBACK_GATEWAY is deliberately ignored. Only an explicit
@@ -98,10 +98,10 @@ export function assertTransferEnvironment(record, source = runtimeConfiguration(
   if (!matches) throw new AppError("Transferencia pertence a outro ambiente; revisao necessaria", 409);
 }
 
-export function isStoredTransferGatewayEnabled(record, source = runtimeConfiguration()) {
+export function isStoredTransferGatewayEnabled(record, source = runtimeConfiguration(), capability = "transfer") {
   try {
     assertTransferEnvironment(record, source);
-    return gatewayAvailability("transfer", source)[record.gateway] === true;
+    return gatewayAvailability(capability, source)[record.gateway] === true;
   } catch { return false; }
 }
 

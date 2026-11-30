@@ -228,16 +228,19 @@ export async function requireActivePayoutAccount(userId, database = prisma) {
   return account;
 }
 
-async function restoreFailedPayout(payoutId, reason, nextStatus = "FALHOU") {
+async function restoreFailedPayout(payoutId, reason, {
+  nextStatus = "FALHOU",
+  allowedStatuses = ["PROCESSANDO", "EM_RECONCILIACAO"],
+} = {}) {
   const result = await payoutRepository.transaction(async (database) => {
     const repository = createPayoutRepository(database);
     const payout = await repository.findPayout({ include: payoutInclude, where: { id: payoutId } });
 
-    if (!payout || !["PROCESSANDO", "EM_RECONCILIACAO"].includes(payout.status)) return null;
+    if (!payout || !allowedStatuses.includes(payout.status)) return null;
 
     const claimed = await repository.updatePayouts({
       data: { status: nextStatus },
-      where: { id: payout.id, status: { in: ["PROCESSANDO", "EM_RECONCILIACAO"] } },
+      where: { id: payout.id, status: { in: allowedStatuses } },
     });
     if (claimed.count !== 1) return null;
 
@@ -337,18 +340,18 @@ async function confirmPayout(payoutId, transfer = {}) {
 export async function submitPendingPayout(payoutId, { sendTransfer = createSicrediTransfer, gatewayEnabled = isStoredTransferGatewayEnabled } = {}) {
   const selected = await payoutRepository.findPayout({ where: { id: payoutId } });
   if (!selected || selected.status !== "PENDENTE") return null;
-  const canSend = gatewayEnabled(selected);
+  if (!gatewayEnabled(selected)) {
+    // Claim and restore in the same transaction. A crash before commit leaves the payout pending.
+    await restoreFailedPayout(payoutId, "Gateway do repasse indisponivel; valor devolvido ao saldo", {
+      allowedStatuses: ["PENDENTE"],
+    });
+    return null;
+  }
   const claimed = await payoutRepository.updatePayouts({
     data: { status: "PROCESSANDO", tentativas: { increment: 1 } },
     where: { id: payoutId, status: "PENDENTE" },
   });
   if (claimed.count !== 1) return null;
-
-  // Only the winner of the PENDENTE claim may send OR restore the reservation.
-  if (!canSend) {
-    await restoreFailedPayout(payoutId, "Gateway do repasse indisponivel; valor devolvido ao saldo");
-    return null;
-  }
 
   const payout = await payoutRepository.findPayout({ include: payoutInclude, where: { id: payoutId } });
   let dispatched = false;
@@ -447,7 +450,7 @@ export async function reconcilePayout(payoutId, { lookupTransfer = getSicrediTra
       return restoreFailedPayout(
         payout.id,
         transfer.failReason ?? "Transferencia nao concluida",
-        status === "CANCELLED" ? "CANCELADO" : "FALHOU",
+        { nextStatus: status === "CANCELLED" ? "CANCELADO" : "FALHOU" },
       );
     }
 
@@ -556,17 +559,6 @@ export async function reserveImmediatePixPayout(database, transactionId) {
   return created;
 }
 
-export async function queueImmediatePixPayout(transactionId) {
-  const payout = await payoutRepository.transaction((database) => (
-    reserveImmediatePixPayout(database, transactionId)
-  ));
-
-  if (!payout) return null;
-  emitWalletUpdated({ transactionId, userIds: [payout.usuario_id] });
-  await submitPendingPayout(payout.id);
-  return payout;
-}
-
 export async function processAsaasTransferWebhook(payload) {
   const eventId = String(payload?.id ?? "").trim();
   const event = String(payload?.event ?? "").trim().toUpperCase();
@@ -607,7 +599,7 @@ export async function processAsaasTransferWebhook(payload) {
       await restoreFailedPayout(
         outcome.payout.id,
         payload.transfer?.failReason ?? "Transferencia nao concluida",
-        event === "TRANSFER_CANCELLED" ? "CANCELADO" : "FALHOU",
+        { nextStatus: event === "TRANSFER_CANCELLED" ? "CANCELADO" : "FALHOU" },
       );
     }
     await payoutRepository.updateGatewayEvent({

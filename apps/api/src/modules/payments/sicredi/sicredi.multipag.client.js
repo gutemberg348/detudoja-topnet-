@@ -107,7 +107,7 @@ export function createSicrediMultipagClient(config, { oauthFactory = createSicre
   };
 }
 
-export function sicrediMultipagConfigFromEnv(source = process.env) {
+export function sicrediMultipagConfigFromEnv(source = process.env, capability = "transfer") {
   const environment = source.SICREDI_MULTIPAG_ENV === "production" ? "production" : "sandbox";
   return {
     apiUrl: source.SICREDI_MULTIPAG_API_URL || urls[environment].api,
@@ -123,6 +123,8 @@ export function sicrediMultipagConfigFromEnv(source = process.env) {
       passphrase: source.SICREDI_MULTIPAG_CERT_PASSPHRASE,
     },
     tokenUrl: source.SICREDI_MULTIPAG_AUTH_URL || urls[environment].token,
-    transferEnabled: source.SICREDI_MULTIPAG_TRANSFER_ENABLED === "true",
+    transferEnabled: (capability === "withdrawal"
+      ? source.SICREDI_MULTIPAG_WITHDRAWAL_ENABLED ?? source.SICREDI_MULTIPAG_TRANSFER_ENABLED
+      : source.SICREDI_MULTIPAG_TRANSFER_ENABLED) === "true",
   };
 }

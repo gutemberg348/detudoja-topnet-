@@ -7,7 +7,7 @@ import { ensureUserWallets } from "../src/modules/wallet/wallet.service.js";
 import { createSicrediPaymentService } from "../src/modules/payments/sicredi/sicredi.payment.service.js";
 import { sicrediTxidForPayment } from "../src/modules/payments/sicredi/sicredi.pix.client.js";
 import { processAsaasWebhook } from "../src/modules/payments/asaas.service.js";
-import { requestWithdrawal, reconcileWithdrawal, submitApprovedWithdrawal, processAsaasWithdrawalWebhook } from "../src/modules/withdrawals/withdrawal.service.js";
+import { getWithdrawalOverview, requestWithdrawal, reconcileWithdrawal, submitApprovedWithdrawal, processAsaasWithdrawalWebhook } from "../src/modules/withdrawals/withdrawal.service.js";
 import { reconcilePayout, submitPendingPayout } from "../src/modules/payouts/payout.service.js";
 
 // Explicit opt-in, restricted to an isolated local database. Never run fixtures
@@ -141,6 +141,7 @@ test("ledger: duas solicitacoes concorrentes nao ultrapassam o limite diario", o
     assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
     assert.match(results.find((r) => r.status === "rejected").reason.message, /limite diario/);
     const successIndex = results.findIndex((r) => r.status === "fulfilled");
+    await prisma.configuracaoSistema.update({ where: { chave: "finance.withdrawals" }, data: { valor_json: { enabled: false } } });
     const again = await requestWithdrawal(user.id, requests[successIndex]);
     assert.equal(again.withdrawal.id, results[successIndex].value.withdrawal.id);
     const updated = await prisma.carteira.findUnique({ where: { id: wallet.id } });
@@ -151,6 +152,52 @@ test("ledger: duas solicitacoes concorrentes nao ultrapassam o limite diario", o
     if (previous) await prisma.configuracaoSistema.update({ where: { chave: "finance.withdrawals" }, data: { valor_json: previous.valor_json } });
     else await prisma.configuracaoSistema.delete({ where: { chave: "finance.withdrawals" } });
   }
+});
+
+test("saque automático do app reserva o bruto, envia o líquido ao titular e confirma no histórico", options, async t => {
+  const oldPrimary = process.env.PAYMENTS_PRIMARY_GATEWAY;
+  const oldTransfer = process.env.SICREDI_MULTIPAG_TRANSFER_ENABLED;
+  const oldWithdrawal = process.env.SICREDI_MULTIPAG_WITHDRAWAL_ENABLED;
+  const previous = await prisma.configuracaoSistema.findUnique({ where: { chave: "finance.withdrawals" } });
+  const settings = { enabled: true, manualApproval: false, fixedFeeCents: 100, minimumCents: 1000 };
+  t.after(async () => {
+    process.env.PAYMENTS_PRIMARY_GATEWAY = oldPrimary;
+    process.env.SICREDI_MULTIPAG_TRANSFER_ENABLED = oldTransfer;
+    if (oldWithdrawal === undefined) delete process.env.SICREDI_MULTIPAG_WITHDRAWAL_ENABLED;
+    else process.env.SICREDI_MULTIPAG_WITHDRAWAL_ENABLED = oldWithdrawal;
+    if (previous) await prisma.configuracaoSistema.update({ where: { chave: "finance.withdrawals" }, data: { valor_json: previous.valor_json } });
+    else await prisma.configuracaoSistema.deleteMany({ where: { chave: "finance.withdrawals" } });
+  });
+  Object.assign(process.env, { PAYMENTS_PRIMARY_GATEWAY: "SICREDI", SICREDI_MULTIPAG_TRANSFER_ENABLED: "false", SICREDI_MULTIPAG_WITHDRAWAL_ENABLED: "true" });
+  await prisma.configuracaoSistema.upsert({ where: { chave: "finance.withdrawals" },
+    create: { chave: "finance.withdrawals", valor_json: settings }, update: { valor_json: settings } });
+  const user = await prisma.usuario.create({ data: { nome: "Saque", email: randomUUID() + "@test.local", senha_hash: "unused", status: "ATIVO",
+    nivel_kyc: "TIER_2", kyc: { create: { tipo_pessoa: "FISICA", status: "APROVADO" } } } });
+  await ensureUserWallets(user.id);
+  await prisma.contaBancaria.create({ data: { usuario_id: user.id, nome_titular: user.nome, documento_titular: "11111111111", tipo_chave: "EMAIL", chave_pix: user.email, status: "ATIVA", principal: true } });
+  const wallet = await prisma.carteira.findFirstOrThrow({ where: { usuario_id: user.id, tipo_carteira: { codigo: "saldo_pix" } } });
+  await prisma.carteira.update({ where: { id: wallet.id }, data: { saldo_disponivel_centavos: 2500n } });
+  const request = { amountCents: 2000, walletSources: [{ walletCode: "saldo_pix", amountCents: 2000 }], idempotencyKey: randomUUID() };
+  let sends = 0;
+  const submitApproved = id => submitApprovedWithdrawal(id, { sendTransfer: async (record, capability) => {
+    sends++;
+    assert.equal(capability, "withdrawal");
+    assert.equal(record.gateway, "SICREDI");
+    assert.equal(record.chave_pix_destino, user.email);
+    assert.equal(record.valor_liquido_centavos, 1900n);
+    return { id: record.referencia_externa, status: "PENDING" };
+  } });
+  const { withdrawal } = await requestWithdrawal(user.id, request, { submitApproved });
+  assert.equal(withdrawal.status, "PROCESSANDO");
+  assert.equal((await requestWithdrawal(user.id, request, { submitApproved })).withdrawal.id, withdrawal.id);
+  assert.equal(sends, 1);
+  await reconcileWithdrawal(withdrawal.id, { lookupTransfer: async () => ({ id: withdrawal.reference, status: "DONE" }) });
+  const overview = await getWithdrawalOverview(user.id);
+  assert.equal(overview.identityVerified, true);
+  assert.equal(overview.settings.gatewayAvailable, true);
+  assert.equal(overview.withdrawals[0].status, "PAGO");
+  assert.equal(overview.wallets.find(w => w.id === wallet.id).availableCents, 500);
+  assert.equal((await prisma.carteira.findUnique({ where: { id: wallet.id } })).saldo_bloqueado_centavos, 0n);
 });
 
 test("ledger: repasse desabilitado devolve reserva uma vez sem envio", options, async () => {

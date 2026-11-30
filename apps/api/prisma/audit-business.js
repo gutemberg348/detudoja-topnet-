@@ -19,6 +19,27 @@ function addFinding(findings, {
 
 async function audit() {
   const findings = [];
+  const missingPayout = {
+    status: "LIQUIDADA",
+    repasse_pix: null,
+    pagamento: {
+      status: { in: activePaymentStatuses },
+      cobranca: {
+        OR: [
+          { origem: "PRESENCIAL" },
+          { venda_autonoma_id: { not: null } },
+          { proposta_servico: { forma_pagamento: "QR_PRESENCIAL" } },
+        ],
+      },
+    },
+    recebiveis: {
+      some: {
+        status: "DISPONIVEL",
+        tipo_recebedor: { in: ["LOJISTA", "VENDEDOR"] },
+        valor_liquido_centavos: { gt: 0 },
+      },
+    },
+  };
 
   const [
     internalPixPayments,
@@ -31,6 +52,8 @@ async function audit() {
     controlledProductsWithInvalidStock,
     openServiceConversations,
     transactions,
+    missingPayoutCount,
+    missingPayoutExamples,
   ] = await Promise.all([
     prisma.pagamento.findMany({
       select: { id: true },
@@ -126,7 +149,24 @@ async function audit() {
       },
       where: { status: { in: activeTransactionStatuses } },
     }),
+    prisma.transacaoComercial.count({ where: missingPayout }),
+    prisma.transacaoComercial.findMany({
+      where: missingPayout,
+      orderBy: { id: "desc" },
+      select: { id: true },
+      take: 10,
+    }),
   ]);
+
+  if (missingPayoutCount > 0) {
+    addFinding(findings, {
+      count: missingPayoutCount,
+      description: "IDs de transações comerciais com recebível disponível. Confira a carteira, os saques e a referência DTJ-REPASSE-<id> no banco antes de regularizar.",
+      examples: ids(missingPayoutExamples),
+      severity: "HIGH",
+      title: "Transações elegíveis liquidadas sem registro de repasse",
+    });
+  }
 
   if (internalPixPayments.length > 0) {
     addFinding(findings, {
