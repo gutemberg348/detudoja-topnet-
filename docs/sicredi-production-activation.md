@@ -112,6 +112,17 @@ docker compose -f docker-compose.yml -f docker-compose.sicredi.yml run --rm --no
 docker compose -f docker-compose.yml -f docker-compose.sicredi.yml up -d --no-deps --wait api
 ```
 
+Para digitar direto no terminal o ID e o Secret do Multipag de produção e os dados
+da conta pagadora, use esta etapa no lugar do comando de configuração acima:
+
+```bash
+node docker/configure-sicredi-production.js --saques --interativo --apply
+```
+
+O terminal oculta o Secret e a senha da chave privada. Pressione Enter no pedido
+da senha se a chave não for protegida. O script atualiza `apps/api/.env` e informa
+o caminho do backup. As credenciais do recebimento Pix ficam no arquivo da API.
+
 O diagnóstico verifica a configuração, a leitura do certificado pelo container e o
 isolamento do banco local. Ao iniciar a API, o worker pode enviar saques já aprovados.
 A política de aprovação, os limites e a taxa continuam definidos no painel. Com

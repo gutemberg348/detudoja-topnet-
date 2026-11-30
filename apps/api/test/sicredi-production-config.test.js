@@ -87,3 +87,26 @@ test('invalid credentials leave original env untouched and create no backup', (t
   assert.equal(readFileSync(paths.envPath, 'utf8'), current);
   assert.equal(readdirSync(directory).length, 2);
 });
+
+test('saques podem ser preenchidos sem os arquivos de teste e com backup do env', (t) => {
+  const { directory, paths } = fixture(t);
+  const prepared = prepareProductionEnv(current, credentials).text;
+  writeFileSync(paths.envPath, prepared);
+  const options = {
+    envPath: paths.envPath, withdrawals: true, apply: true,
+    multipagPath: join(directory, 'multipag-ausente.env'),
+    payerPath: join(directory, 'conta-ausente.env'),
+  };
+  assert.throws(() => configureProduction(options), /Arquivo ausente: testes\/multipag\/\.env/);
+  const withdrawalInput = {
+    credentials: 'SICREDI_MULTIPAG_ENV=production\nSICREDI_MULTIPAG_CLIENT_ID=teste-interativo\nSICREDI_MULTIPAG_CLIENT_SECRET=fixture-oculto',
+    payer: '\uFEFFCOOPERATIVA=0001 \nCONTA_COM_DV=000123 \nDOCUMENTO_PAGADOR=11111111000111',
+  };
+  const result = configureProduction({ ...options, withdrawalInput });
+  const source = parse(readFileSync(paths.envPath, 'utf8'));
+  assert.equal(source.SICREDI_MULTIPAG_CONTA, '000123');
+  assert.equal(source.SICREDI_MULTIPAG_CLIENT_SECRET, 'fixture-oculto');
+  assert.equal(source.SICREDI_MULTIPAG_WITHDRAWAL_ENABLED, 'true');
+  assert.equal(readFileSync(result.backupPath, 'utf8'), prepared);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-oculto|teste-interativo/);
+});
