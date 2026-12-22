@@ -44,6 +44,10 @@ export function SupportScreen({ route }) {
     loadSupport();
   }, [loadSupport]));
 
+  const initialMessage = route?.params?.topic === "cpf"
+    ? "Olá, preciso de ajuda para corrigir o CPF do meu cadastro no Brasil Cashback."
+    : support?.message || "Olá, preciso de ajuda com minha conta no Brasil Cashback.";
+
   async function openWhatsapp() {
     if (!support?.whatsappDigits) {
       return;
@@ -59,7 +63,7 @@ export function SupportScreen({ route }) {
           `Status: ${order.status}`,
           "Motivo:",
         ].join("\n")
-      : support.message;
+      : initialMessage;
     const url = `https://wa.me/${support.whatsappDigits}?text=${encodeURIComponent(message)}`;
 
     await Linking.openURL(url);
@@ -110,7 +114,7 @@ export function SupportScreen({ route }) {
             <View style={styles.messageBox}>
               <Text style={styles.messageLabel}>Mensagem inicial</Text>
               <Text style={styles.messageText}>
-                {support?.message || "Ola, preciso de ajuda com minha conta no Brasil Cashback."}
+                {initialMessage}
               </Text>
             </View>
 

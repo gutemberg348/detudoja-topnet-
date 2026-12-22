@@ -131,6 +131,10 @@ export async function getAdminPaymentDetails(paymentId) {
       status: payment.deposito_carteira.status,
       walletType: payment.deposito_carteira.carteira?.tipo_carteira?.nome ?? null,
       creditedCents: cents(payment.deposito_carteira.valor_liquido_centavos),
+      refundedCents: cents(payment.deposito_carteira.devolvido_centavos),
+      recoveredCents: cents(payment.deposito_carteira.recuperado_centavos),
+      outstandingCents: cents(payment.deposito_carteira.falta_recuperar_centavos),
+      awaitingRefundAmount: Boolean(payment.deposito_carteira.devolucao_a_conferir),
       creditedAt: asIso(payment.deposito_carteira.creditado_em),
       feeCents: cents(payment.deposito_carteira.taxa_processamento_centavos),
     } : null,
@@ -358,7 +362,9 @@ async function createCustomerCancellationMessage(repository, payment, destinatio
   const toBalance = destination === "BALANCE";
   return repository.createOrderMessage({
     mensagem: toBalance
-      ? "Cancelamento confirmado. O valor total foi creditado no seu Saldo Pix do aplicativo."
+      ? Number(payment.valor_pago_pix_centavos) > 0
+        ? "Cancelamento confirmado. A parcela paga por Pix entrou no Saldo Pix. Valores usados das carteiras voltaram à origem."
+        : "Cancelamento confirmado. O valor voltou para as carteiras usadas no pagamento."
       : ["ASAAS", "SICREDI"].includes(payment.gateway)
         ? "Cancelamento confirmado. Solicitamos ao banco o estorno para a conta Pix de origem. A confirmacao aparecera aqui quando o gateway concluir."
         : "Cancelamento confirmado. O valor voltou para as carteiras usadas no pagamento.",
@@ -511,7 +517,8 @@ export async function refundCustomerOrderPayment(userId, orderId, {
     message: serializedMessage,
     order: serializedOrder,
     payment: serializePayment(result.payment),
-    refundDestination: normalizedDestination === "BALANCE" ? "SALDO_PIX" : "CARTEIRAS_ORIGEM",
+    refundDestination: result.walletResult?.pixCents > 0
+      ? (result.walletResult.restoredCents > 0 ? "CARTEIRAS_E_SALDO_PIX" : "SALDO_PIX") : "CARTEIRAS_ORIGEM",
     refundPending: false,
   };
 }

@@ -72,26 +72,41 @@ export async function restorePaymentWalletCompositions(
 }
 
 export async function creditPaymentRefundToBalance(database, payment, reason) {
-  await creditUserWallet({
-    database,
-    description: `Credito pelo cancelamento do pedido ${payment.pedido_loja?.codigo ?? payment.id}. ${reason}`,
-    origin: "ESTORNO",
-    originId: payment.id,
-    userId: payment.usuario_pagador_id,
-    valueCents: cents(payment.valor_total_centavos),
-    walletCode: "saldo_pix",
+  const compositions = await database.pagamentoComposicao.findMany({
+    where: { pagamento_id: payment.id },
+    include: { carteira: { include: { tipo_carteira: true } } },
+    orderBy: { carteira_id: "asc" },
   });
+  const inconsistent = () => new AppError("Origem do pagamento inconsistente. Encaminhe o estorno para revisão financeira.", 409);
+  let pix = 0n;
+  let internal = 0n;
+  for (const part of compositions) {
+    if (part.status !== "CONFIRMADO" || part.valor_centavos <= 0n) throw inconsistent();
+    if (part.tipo_origem === "PIX" && !part.carteira_id && ["SICREDI", "ASAAS"].includes(payment.gateway)) {
+      pix += part.valor_centavos;
+    } else {
+      if (!part.carteira || part.carteira.usuario_id !== payment.usuario_pagador_id) throw inconsistent();
+      const code = part.carteira.tipo_carteira.codigo;
+      const source = code === "cashback" ? "CASHBACK" : code === "saldo_pix" ? "SALDO_PIX" : "BONUS";
+      if (part.tipo_origem !== source) throw inconsistent();
+      internal += part.valor_centavos;
+    }
+  }
+  if (internal + pix !== payment.valor_total_centavos || internal !== payment.valor_pago_saldo_centavos
+    || pix !== payment.valor_pago_pix_centavos || !compositions.length
+    || payment.valor_total_centavos > BigInt(Number.MAX_SAFE_INTEGER)) throw inconsistent();
 
-  await database.pagamentoComposicao.updateMany({
-    data: { status: "ESTORNADO" },
-    where: {
-      pagamento_id: payment.id,
-      status: { in: ["PENDENTE", "CONFIRMADO"] },
-    },
-  });
-
-  return {
-    creditedCents: cents(payment.valor_total_centavos),
-    userIds: [payment.usuario_pagador_id],
-  };
+  await restorePaymentWalletCompositions(database, { ...payment, composicoes: compositions }, { reason });
+  if (pix > 0n) {
+    await creditUserWallet({
+      database, description: `Estorno da parcela Pix do pagamento ${payment.id}. ${reason}`,
+      origin: "ESTORNO", originId: payment.id, userId: payment.usuario_pagador_id,
+      valueCents: Number(pix), walletCode: "saldo_pix",
+    });
+    await database.pagamentoComposicao.updateMany({
+      data: { status: "ESTORNADO" },
+      where: { pagamento_id: payment.id, tipo_origem: "PIX", status: "CONFIRMADO" },
+    });
+  }
+  return { pixCents: Number(pix), restoredCents: Number(internal), userIds: [payment.usuario_pagador_id] };
 }

@@ -141,14 +141,33 @@ export async function updateAdminUser(adminId, userId, data) {
 
   try {
     await adminUsersRepository.transaction(async (database) => {
+      if (cpf) await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${parsedUserId} FOR UPDATE`;
       const user = await database.usuario.findFirst({ where: { ...participantWhere, id: parsedUserId } });
       if (!user) throw new AppError("Participante nao encontrado", 404);
       if (data.cpf !== undefined && !cpf && user.cpf) {
         throw new AppError("O CPF cadastrado nao pode ser removido; informe o CPF correto", 409);
       }
 
+      const cpfChanged = Boolean(cpf && cpf !== user.cpf);
+      if (cpfChanged) {
+        const openWithdrawal = await database.saque.findFirst({
+          select: { id: true },
+          where: { usuario_id: user.id, status: { in: ["SOLICITADO", "EM_ANALISE", "APROVADO", "PROCESSANDO", "EM_RECONCILIACAO"] } },
+        });
+        if (openWithdrawal) throw new AppError("Concilie ou encerre o saque em aberto antes de corrigir o CPF.", 409);
+        const openPayout = await database.repassePix.findFirst({
+          select: { id: true },
+          where: { usuario_id: user.id, status: { in: ["PENDENTE", "PROCESSANDO", "EM_RECONCILIACAO"] } },
+        });
+        if (openPayout) throw new AppError("Concilie o repasse em aberto antes de corrigir o CPF.", 409);
+        await database.solicitacaoKyc.updateMany({
+          where: { kyc_usuario: { usuario_id: user.id }, status: { in: ["EM_ANALISE", "APROVADO", "REPROVADO"] } },
+          data: { status: "BLOQUEADO", motivo_decisao: "Documentação anterior à correção do CPF pelo suporte.", analisado_por_admin_id: adminId, analisado_em: new Date() },
+        });
+      }
       await database.usuario.update({
         data: {
+          ...(cpfChanged && user.nivel_kyc !== "BLOQUEADO" ? { nivel_kyc: "TIER_1" } : {}),
           ...(cpf !== undefined ? { cpf } : {}),
           ...(data.email !== undefined ? { email: data.email.trim().toLowerCase() } : {}),
           ...(data.name !== undefined ? { nome: data.name.trim() } : {}),
@@ -157,11 +176,12 @@ export async function updateAdminUser(adminId, userId, data) {
         where: { id: user.id },
       });
 
-      if (cpf && cpf !== user.cpf) {
+      if (cpfChanged) {
+        const kycStatus = user.nivel_kyc === "BLOQUEADO" ? "BLOQUEADO" : "PENDENTE";
         const syncOperations = [
-          database.kycUsuario.updateMany({ data: { cpf }, where: { usuario_id: user.id } }),
-          database.lojista.updateMany({ data: { cpf }, where: { tipo_pessoa: "FISICA", usuario_id: user.id } }),
-          database.vendedor.updateMany({ data: { cpf }, where: { tipo_pessoa: "FISICA", usuario_id: user.id } }),
+          database.kycUsuario.updateMany({ data: { cpf, status: kycStatus, validado_em: null }, where: { usuario_id: user.id } }),
+          database.lojista.updateMany({ data: { cpf, status_kyc: kycStatus }, where: { tipo_pessoa: "FISICA", usuario_id: user.id } }),
+          database.vendedor.updateMany({ data: { cpf, status_kyc: kycStatus }, where: { tipo_pessoa: "FISICA", usuario_id: user.id } }),
           database.contaBancaria.updateMany({
             data: {
               chave_pix: cpf,
@@ -215,6 +235,7 @@ export async function updateAdminUser(adminId, userId, data) {
 export async function approveAdminUserKycWithoutSubmission(adminId, userId, data) {
   const parsedUserId = parsePositiveId(userId, "Participante invalido");
   await adminUsersRepository.transaction(async (database) => {
+    await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${parsedUserId} FOR UPDATE`;
     const user = await database.usuario.findFirst({
       include: { kyc: { include: { solicitacoes: { select: { id: true }, take: 1 } } } },
       where: { ...participantWhere, id: parsedUserId },

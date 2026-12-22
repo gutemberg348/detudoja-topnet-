@@ -170,3 +170,23 @@ test("webhook reconcilia deposito por externalReference quando o id Asaas se per
   assert.equal(persistedPayment.status, "PAGO");
   assert.equal(updatedWallet.saldo_disponivel_centavos, 3802n);
 });
+
+test("estorno parcial Asaas sem valor pausa as saídas até chegar o total confirmado", async () => {
+  const remoteId = "wallet-deposit-test-payment";
+  const partial = { event: "PAYMENT_PARTIALLY_REFUNDED", payment: { id: remoteId } };
+  const deposit = () => prisma.depositoCarteira.findUniqueOrThrow({ where: { id: depositId } });
+  await processAsaasWebhook({ ...partial, id: "wallet-test-partial-sem-valor" });
+  assert.equal((await deposit()).devolucao_a_conferir, true);
+  const confirmed = { id: remoteId, refunds: [{ status: "DONE", value: 5.00 }, { status: "PENDING", value: 3.00 }] };
+  for (const suffix of ["primeiro", "repetido"]) {
+    await processAsaasWebhook({ ...partial, id: `wallet-test-parcial-${suffix}`, payment: confirmed });
+  }
+  const updated = await deposit();
+  assert.equal(updated.devolucao_a_conferir, true); // A reordered partial webhook cannot clear an unknown return.
+  assert.equal(updated.recuperado_centavos, 500n);
+  assert.equal(updated.falta_recuperar_centavos, 0n);
+  await processAsaasWebhook({ id: "wallet-test-integral", event: "PAYMENT_REFUNDED", payment: { id: remoteId } });
+  const final = await deposit();
+  assert.equal(final.recuperado_centavos, 2401n);
+  assert.equal(final.devolucao_a_conferir, false);
+});

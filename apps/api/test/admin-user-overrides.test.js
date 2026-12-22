@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { completeCpf } from "../src/modules/auth/auth.service.js";
 import argon2 from "argon2";
+import { randomUUID } from "node:crypto";
 import { prisma } from "../src/config/prisma.js";
 import {
   activateAllAdminUserServices,
@@ -11,6 +13,23 @@ import {
 
 const marker = "admin-user-overrides-test";
 const state = {};
+
+test("duas tentativas de primeiro cadastro mantêm um único CPF no usuário e no KYC", async () => {
+  const user = await prisma.usuario.create({ data: {
+    nome: "Primeiro CPF", email: randomUUID() + "@test.local", senha_hash: "unused", status: "ATIVO",
+  } });
+  try {
+    const results = await Promise.allSettled(["16899535009", "93541134780"].map(cpf => completeCpf({ userId: user.id, cpf })));
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    assert.match(results.find(result => result.status === "rejected").reason.message, /suporte/);
+    const saved = await prisma.usuario.findUniqueOrThrow({ where: { id: user.id }, include: { kyc: true } });
+    assert.equal(saved.kyc.cpf, saved.cpf);
+    assert.equal(saved.kyc.status, "PENDENTE");
+  } finally {
+    await prisma.kycUsuario.deleteMany({ where: { usuario_id: user.id } });
+    await prisma.usuario.delete({ where: { id: user.id } });
+  }
+});
 
 async function cleanup() {
   const user = await prisma.usuario.findFirst({ where: { email: `${marker}@local.test` } });
@@ -108,6 +127,8 @@ test("admin approves KYC without files, resets password and activates eligible s
 
 test("admin CPF update synchronizes the account identity and CPF Pix key", async () => {
   const before = await prisma.usuario.findUniqueOrThrow({ where: { id: state.user.id } });
+  await assert.rejects(completeCpf({ userId: before.id, cpf: "11144477735" }), /suporte/);
+  assert.equal((await completeCpf({ userId: before.id, cpf: before.cpf })).user.kycStatus, "APROVADO");
   await prisma.contaBancaria.create({
     data: {
       chave_pix: before.cpf,
@@ -120,6 +141,9 @@ test("admin CPF update synchronizes the account identity and CPF Pix key", async
     },
   });
 
+  const oldDocuments = await prisma.solicitacaoKyc.create({ data: {
+    kyc_usuario: { connect: { usuario_id: before.id } }, tipo_documento: "CNH", status: "EM_ANALISE", triagem_json: {},
+  } });
   const updated = await updateAdminUser(state.admin.id, state.user.id, {
     cpf: "111.444.777-35",
   });
@@ -135,6 +159,10 @@ test("admin CPF update synchronizes the account identity and CPF Pix key", async
 
   assert.equal(updated.user.cpf, "***.***.***-35");
   assert.equal(kyc.cpf, "11144477735");
+  assert.equal(kyc.status, "PENDENTE");
+  assert.equal(kyc.validado_em, null);
+  assert.equal((await prisma.solicitacaoKyc.findUniqueOrThrow({ where: { id: oldDocuments.id } })).status, "BLOQUEADO");
+  assert.equal(updated.user.kycLevel, "TIER_1");
   assert.equal(seller.cpf, "11144477735");
   assert.equal(account.chave_pix, "11144477735");
   assert.equal(account.documento_titular, "11144477735");

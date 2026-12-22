@@ -662,6 +662,17 @@ export function ProfileScreen({ navigation }) {
           label="CPF"
           value={profile.cpf ?? "Nao informado"}
         />
+        {Boolean(profile.cpf) && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => navigation.navigate("Suporte", { topic: "cpf" })}
+            style={({ pressed }) => [styles.cpfSupport, pressed && styles.pressed]}
+          >
+            <Ionicons color={colors.primaryDark} name="chatbubbles-outline" size={18} />
+            <Text style={styles.cpfSupportText}>Corrigir CPF pelo suporte</Text>
+            <Ionicons color={colors.primaryDark} name="chevron-forward" size={16} />
+          </Pressable>
+        )}
         <DetailRow
           icon="checkmark-circle-outline"
           label="E-mail verificado"
@@ -1163,6 +1174,8 @@ const styles = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: typography.small,
   },
+  cpfSupport: { alignItems: "center", alignSelf: "flex-start", flexDirection: "row", gap: 8, minHeight: 44 },
+  cpfSupportText: { color: colors.primaryDark, fontWeight: "600" },
   detailRow: {
     alignItems: "center",
     borderTopColor: colors.border,

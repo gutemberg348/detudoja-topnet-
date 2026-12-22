@@ -1,5 +1,8 @@
 import { prisma } from "../../config/prisma.js";
 import { recordFinancialFailure } from "../monitoring/monitoring.service.js";
+import { getWithdrawalSettings } from "../withdrawals/withdrawal.config.js";
+import { canDispatchOutflow } from "../payments/outflow-budget.js";
+import { userClearedForOutflow } from "../wallet-deposits/deposit-refund.service.js";
 import { emitWalletUpdated } from "../../realtime/socket.server.js";
 import { AppError } from "../../utils/errors.js";
 import { isValidCnpj, normalizeCnpj } from "../../utils/cnpj.js";
@@ -163,6 +166,7 @@ export async function savePayoutAccount(userId, data) {
   try {
     const account = await payoutRepository.transaction(async (database) => {
       const repository = createPayoutRepository(database);
+      await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${userId} FOR UPDATE`;
       const currentOwner = await getPayoutOwner(repository, userId);
       const currentKey = normalizePixKey(data.keyType, data.keyType === "CPF" ? currentOwner.cpf : data.key);
       const currentIdentity = payoutIdentity(currentOwner, data.keyType, currentKey);
@@ -347,13 +351,21 @@ export async function submitPendingPayout(payoutId, { sendTransfer = createSicre
     });
     return null;
   }
-  const claimed = await payoutRepository.updatePayouts({
-    data: { status: "PROCESSANDO", tentativas: { increment: 1 } },
-    where: { id: payoutId, status: "PENDENTE" },
-  });
-  if (claimed.count !== 1) return null;
-
-  const payout = await payoutRepository.findPayout({ include: payoutInclude, where: { id: payoutId } });
+  const payout = await payoutRepository.transaction(async database => {
+    await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${selected.usuario_id} FOR UPDATE`;
+    const current = await database.repassePix.findFirst({
+      include: payoutInclude, where: { id: payoutId, status: "PENDENTE", usuario: userClearedForOutflow },
+    });
+    if (!current || !gatewayEnabled(current)) return null;
+    const allowed = await canDispatchOutflow(database, current.valor_centavos);
+    const claim = await database.repassePix.updateMany({
+      data: allowed ? { motivo_falha: null, status: "PROCESSANDO", tentativas: { increment: 1 } }
+        : { motivo_falha: "Aguardando liberação do envio pela tesouraria." },
+      where: { id: payoutId, status: "PENDENTE", usuario: userClearedForOutflow },
+    });
+    return allowed && claim.count === 1 ? current : null;
+  }, { isolationLevel: "ReadCommitted" });
+  if (!payout) return null;
   let dispatched = false;
   try {
     const transfer = payout.gateway === "SICREDI" ? await sendTransfer(payout) : await createAsaasPixTransfer({
@@ -378,7 +390,8 @@ export async function submitPendingPayout(payoutId, { sendTransfer = createSicre
 
     return status === "DONE" ? confirmPayout(payout.id, transfer) : transfer;
   } catch (error) {
-    if (dispatched || payout.gateway === "SICREDI" || error.providerStateUnknown) {
+    if (dispatched || payout.gateway === "SICREDI" || error.providerStateUnknown
+      || error.providerStatusCode === 429 || error.providerStatusCode >= 500) {
       await payoutRepository.updatePayouts({
         data: { motivo_falha: error.message, status: "EM_RECONCILIACAO" },
         where: { id: payout.id, status: { in: ["PROCESSANDO", "EM_RECONCILIACAO"] } },
@@ -509,6 +522,7 @@ export async function reserveImmediatePixPayout(database, transactionId) {
   const receivable = transaction.recebiveis[0];
   const userId = transaction.lojista?.usuario_id ?? transaction.vendedor?.usuario_id;
   if (!receivable || !userId) throw new AppError("Recebedor da venda presencial nao encontrado", 409);
+  await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${userId} FOR UPDATE`;
   const account = await requireActivePayoutAccount(userId, database);
   const wallet = await repository.findWallet({
       include: { tipo_carteira: true },
@@ -621,10 +635,10 @@ export async function processPendingPayouts({ batchSize = 25 } = {}) {
   const reconcileBefore = new Date(Date.now() - 30_000);
   const [pending, processing] = await Promise.all([
     payoutRepository.findPendingPayouts({
-      orderBy: { solicitado_em: "asc" },
+      orderBy: [{ atualizado_em: "asc" }, { id: "asc" }],
       select: { id: true },
       take: batchSize,
-      where: { status: "PENDENTE" },
+      where: { status: "PENDENTE", usuario: userClearedForOutflow },
     }),
     payoutRepository.findPendingPayouts({
       orderBy: { atualizado_em: "asc" },
@@ -636,7 +650,8 @@ export async function processPendingPayouts({ batchSize = 25 } = {}) {
       },
     }),
   ]);
-  for (const payout of pending) await submitPendingPayout(payout.id);
   for (const payout of processing) await reconcilePayout(payout.id);
+  if (!pending.length || !(await getWithdrawalSettings()).enabled) return { processed: 0, reconciled: processing.length };
+  for (const payout of pending) await submitPendingPayout(payout.id);
   return { processed: pending.length, reconciled: processing.length };
 }

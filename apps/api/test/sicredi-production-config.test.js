@@ -43,6 +43,18 @@ test('production config reuses isolated Pix credentials, removes duplicate setti
   assert.equal(prepareProductionEnv(result.text, credentials).text, result.text);
 });
 
+test('saques removem duplicatas idênticas de repasse e identificam valores conflitantes', () => {
+  const env = prepareProductionEnv(current, credentials).text;
+  const pair = 'SICREDI_MULTIPAG_CLIENT_ID=fixture-prod\nSICREDI_MULTIPAG_CLIENT_SECRET=fixture-outgoing';
+  const payer = 'COOPERATIVA=0001\nCONTA_COM_DV=0123456\nDOCUMENTO_PAGADOR=11111111000111';
+  const duplicated = env + 'SICREDI_MULTIPAG_TRANSFER_ENABLED=false\n';
+  const result = prepareWithdrawalEnv(duplicated, pair, payer);
+  assert.equal(result.text.match(/^SICREDI_MULTIPAG_TRANSFER_ENABLED=false$/gm).length, 1);
+  assert.equal(parse(result.text).SICREDI_MULTIPAG_WITHDRAWAL_ENABLED, 'true');
+  const conflicting = env + 'SICREDI_MULTIPAG_TRANSFER_ENABLED=true\n';
+  assert.throws(() => prepareWithdrawalEnv(conflicting, pair, payer), /SICREDI_MULTIPAG_TRANSFER_ENABLED tem valores diferentes/);
+});
+
 test('sandbox credentials, missing key and ambiguous dotenv values are refused', () => {
   for (const invalid of [credentials.replace('production', 'sandbox'), credentials.replace('receiver@example.com', ''), credentials.replace('fixture-secret', 'fixture#secret')]) {
     assert.throws(() => prepareProductionEnv(current, invalid));

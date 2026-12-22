@@ -155,6 +155,7 @@ export async function submitCurrentUserKyc(userId, { documentType, files }) {
       const currentUser = await repository.findUser(user.id);
       if (!currentUser) throw new AppError("Usuario nao encontrado", 404);
       assertKycCanBeSubmitted(currentUser);
+      if (currentUser.cpf !== user.cpf) throw new AppError("O CPF foi atualizado. Envie a documentação atual.", 409);
       if ((currentUser.kyc?.solicitacoes?.[0]?.id ?? null) !== latestSubmissionId) {
         throw new AppError("Ja existe um envio KYC mais recente", 409);
       }

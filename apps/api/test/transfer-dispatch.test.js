@@ -30,8 +30,23 @@ test('saque desabilitado continua aprovado sem chamar banco ou trocar gateway', 
 });
 
 test('duas tentativas de saque enviam uma vez e timeout nao permite reenvio', async (t) => {
-  const state = { id: 7, status: 'APROVADO', gateway: 'SICREDI' };
+  const state = { id: 7, usuario_id: 3, status: 'APROVADO', gateway: 'SICREDI',
+    valor_centavos: 400n, valor_liquido_centavos: 400n, taxa_saque_centavos: 0n,
+    carteira: { id: 4, usuario_id: 3, status: 'ATIVA', tipo_carteira: { permite_saque: true, status: 'ATIVO' } },
+  };
   t.mock.method(withdrawalRepository, 'findWithdrawalUnique', async () => ({ ...state }));
+  t.mock.method(withdrawalRepository, 'transaction', work => work({
+    $queryRaw: async ([sql]) => {
+      if (sql.includes('SELECT id, saldo_bloqueado_centavos')) return [{ id: 4, saldo_bloqueado_centavos: 400n }];
+      if (sql.includes('SUM(amount)::bigint')) return [{ carteira_id: 4, total: 400n }];
+      if (sql.includes('WITH outflows')) return [{ hourly: 0n, daily: 0n }];
+      return [];
+    },
+    configuracaoSistema: { findUnique: async () => null },
+    lancamentoCarteira: { findMany: async () => [{ usuario_id: 3, carteira_id: 4, tipo_lancamento: 'BLOQUEIO',
+      status: 'BLOQUEADO', valor_centavos: 400n }] },
+    saque: { findFirst: async () => ({ ...state }), updateMany: args => withdrawalRepository.updateWithdrawals(args) },
+  }));
   t.mock.method(withdrawalRepository, 'updateWithdrawals', async ({ where, data }) => {
     const accepted = typeof where.status === 'string' ? state.status === where.status : where.status.in.includes(state.status);
     if (!accepted) return { count: 0 };
@@ -75,8 +90,12 @@ test('worker de repasses com gateway desligado nunca chama o banco', async (t) =
 });
 
 test('repasse com resposta perdida nao repete POST em novas tentativas', async (t) => {
-  const state = { id: 7, status: 'PENDENTE', gateway: 'SICREDI' };
+  const state = { id: 7, status: 'PENDENTE', gateway: 'SICREDI', valor_centavos: 400n };
   t.mock.method(payoutRepository, 'findPayout', async () => ({ ...state }));
+  t.mock.method(payoutRepository, 'transaction', work => work({
+    $queryRaw: async () => [{ hourly: 0n, daily: 0n }], configuracaoSistema: { findUnique: async () => null },
+    repassePix: { findFirst: async () => ({ ...state }), updateMany: args => payoutRepository.updatePayouts(args) },
+  }));
   t.mock.method(payoutRepository, 'updatePayouts', async ({ where, data }) => {
     const accepted = typeof where.status === 'string' ? state.status === where.status : where.status.in.includes(state.status);
     if (!accepted) return { count: 0 };

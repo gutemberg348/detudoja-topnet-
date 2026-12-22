@@ -447,7 +447,7 @@ export function StoreConversationScreen({ navigation, route }) {
     Alert.alert(
       "Cancelar este pedido?",
       toBalance
-        ? "O valor total sera creditado no Saldo Pix do aplicativo."
+        ? "O cashback e os demais saldos voltam às carteiras usadas. Se você pagou uma parte por Pix, ela entra no Saldo Pix."
         : order.customerCancellation?.originalDestination === "PIX_ORIGEM"
           ? "O estorno sera solicitado para a conta Pix de origem e pode depender do prazo do banco."
           : "O valor voltara para as carteiras usadas no pagamento.",

@@ -1,3 +1,5 @@
+import { prisma } from "../../config/prisma.js";
+import { assertDepositRefundsCleared } from "../wallet-deposits/deposit-refund.service.js";
 import { AppError } from "../../utils/errors.js";
 import { createWalletRepository, walletRepository } from "./wallet.repository.js";
 
@@ -223,13 +225,18 @@ export async function debitUserWallet({
   valueCents,
   walletId,
 }) {
-  const repository = database ? createWalletRepository(database) : walletRepository;
+  if (!database) {
+    return prisma.$transaction(tx => debitUserWallet({ database: tx, description, origin, originId, userId, valueCents, walletId }));
+  }
+  const repository = createWalletRepository(database);
   const amount = Number(valueCents ?? 0);
 
   if (!Number.isSafeInteger(amount) || amount <= 0) {
     throw new AppError("Valor de debito da carteira invalido", 400);
   }
 
+  await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${userId} FOR UPDATE`;
+  await assertDepositRefundsCleared(database, userId);
   const wallet = await repository.findActivePurchaseWallet(userId, walletId);
 
   if (!wallet) {

@@ -49,7 +49,7 @@ export async function expireUnattendedStoreOrders({ now = new Date() } = {}) {
 
         return database.pedidoLojaMensagem.create({
           data: {
-            mensagem: "A loja ainda nao aceitou seu pedido. Voce pode continuar esperando ou cancelar agora e escolher entre estorno na origem e credito no Saldo Pix.",
+            mensagem: "A loja ainda nao aceitou seu pedido. Voce pode continuar esperando ou cancelar agora e escolher entre estorno na origem e crédito nas carteiras do aplicativo.",
             metadata_json: {
               kind: cancellationPromptKind,
               options: ["WAIT", "ORIGINAL", "BALANCE"],

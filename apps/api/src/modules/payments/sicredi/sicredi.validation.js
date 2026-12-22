@@ -1,13 +1,9 @@
 import { AppError } from "../../../utils/errors.js";
 import { sicrediPixKeyForTransfer } from "./sicredi.multipag.client.js";
 
-export function sicrediCents(value) {
-  const text = String(value ?? "");
-  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
-  const [whole, decimal = ""] = text.split(".");
-  const cents = Number(whole) * 100 + Number(decimal.padEnd(2, "0"));
-  return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
-}
+import { positiveAmountCents as sicrediCents } from "../../../utils/money.js";
+
+export { sicrediCents };
 function mismatch() {
   const error = new AppError("Resposta Sicredi nao corresponde a operacao; conciliacao necessaria", 409);
   error.providerStateUnknown = true;

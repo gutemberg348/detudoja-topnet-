@@ -14,7 +14,7 @@ export function createWithdrawalRepository(database = prisma) {
     findWithdrawalUnique(args) { return database.saque.findUnique(args); },
     listWithdrawals(args) { return database.saque.findMany(args); },
     sumWithdrawals(args) { return database.saque.aggregate(args); },
-    transaction(work) { return database.$transaction(work); },
+    transaction(work, options) { return database.$transaction(work, options); },
     updatePlatformAccount(args) { return database.contaPlataforma.update(args); },
     updateWallets(args) { return database.carteira.updateMany(args); },
     updateWithdrawal(args) { return database.saque.update(args); },

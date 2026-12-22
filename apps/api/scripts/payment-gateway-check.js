@@ -3,6 +3,21 @@ import { configuredPaymentGateway, gatewayAvailability, selectPaymentGateway, ga
 import { sicrediPixConfigFromEnv } from "../src/modules/payments/sicredi/sicredi.pix.client.js";
 import { sicrediMultipagConfigFromEnv } from "../src/modules/payments/sicredi/sicredi.multipag.client.js";
 import { readSicrediMtls } from "../src/modules/payments/sicredi/sicredi.transport.js";
+import { AppError } from "../src/utils/errors.js";
+
+function describeMtlsError(error, mtls) {
+  const files = [
+    ["certificado", mtls.certPath],
+    ["chave privada", mtls.keyPath],
+    ["cadeia", mtls.chainPath],
+  ];
+  const file = files.find(([, path]) => path && path.trim() === error.path)?.[0];
+  if (file && ["EACCES", "EPERM"].includes(error.code)) return `Sem permissão de leitura para ${file} dentro do container.`;
+  if (file && ["ENOENT", "ENOTDIR"].includes(error.code)) return `Arquivo de ${file} ausente no container. Confira o caminho e a montagem.`;
+  if (file && error.code === "EISDIR") return `O caminho de ${file} aponta para um diretório.`;
+  if (error instanceof AppError) return error.message;
+  return "Falha local ao carregar certificado, chave ou cadeia.";
+}
 
 const args = process.argv.slice(2);
 if (args.some((arg) => !["--receive", "--withdrawal", "--ledger"].includes(arg)) || (args.includes("--receive") && args.includes("--withdrawal"))) {
@@ -42,13 +57,13 @@ for (const capability of capabilities) {
     });
   }
   if (selected === "SICREDI") {
+    const config = capability === "receive" ? sicrediPixConfigFromEnv() : sicrediMultipagConfigFromEnv(process.env, capability);
     try {
-      const config = capability === "receive" ? sicrediPixConfigFromEnv() : sicrediMultipagConfigFromEnv();
       const agent = await readSicrediMtls(config.mtls);
       agent.destroy();
       console.log("[gateways]", capability, "certificado/chave correspondem e estao legiveis pelo usuario do container.");
-    } catch {
-      console.error("[gateways]", capability, "falha local no certificado/chave/cadeia. Verifique montagem e permissoes; nao habilite envios.");
+    } catch (error) {
+      console.error("[gateways]", capability, describeMtlsError(error, config.mtls));
       process.exitCode = 1;
     }
   }

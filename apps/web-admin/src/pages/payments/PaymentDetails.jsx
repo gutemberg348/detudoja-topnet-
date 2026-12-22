@@ -67,7 +67,20 @@ function Overview({ details }) {
     <div className="pay-section-heading"><div><h3>De onde veio o valor</h3><p>Composição do pagamento de {money(payment.totalCents)}.</p></div><WalletCards size={20} /></div>
     <div className="pay-source-totals"><AmountRow title="Pix" value={payment.pixCents} /><AmountRow title="Carteiras" value={payment.walletCents} />{payment.cardCents > 0 && <AmountRow title="Cartão" value={payment.cardCents} />}</div>
     {details.sources?.length > 0 && <div className="pay-table-wrap"><table className="pay-detail-table"><thead><tr><th>Origem</th><th>Valor</th><th>Situação</th></tr></thead><tbody>{details.sources.map((item) => <tr key={item.id}><td>{item.walletType ?? label(item.type)}</td><td>{money(item.amountCents)}</td><td><StatusBadge status={item.status} /></td></tr>)}</tbody></table></div>}
-    {deposit && <article className="pay-breakdown pay-deposit"><h4>Crédito em {deposit.walletType ?? "carteira"}</h4><AmountRow title="Taxa de processamento" value={deposit.feeCents} /><AmountRow title={deposit.status === "CONFIRMADO" ? "Valor creditado" : "Valor a creditar"} value={deposit.creditedCents} /><StatusBadge status={deposit.status} /><p>Creditado em: {dateTime(deposit.creditedAt)}</p></article>}
+    {deposit && (
+      <article className="pay-breakdown pay-deposit">
+        <h4>Crédito em {deposit.walletType ?? "carteira"}</h4>
+        <AmountRow title="Taxa de processamento" value={deposit.feeCents} />
+        <AmountRow title={deposit.creditedAt ? "Valor creditado" : "Valor a creditar"} value={deposit.creditedCents} />
+        {deposit.refundedCents > 0 && <>
+          <AmountRow title="Devolvido pelo banco" value={deposit.refundedCents} />
+          <AmountRow title="Recuperado da carteira" value={deposit.recoveredCents} />
+          <AmountRow title="Falta recuperar" value={deposit.outstandingCents} />
+        </>}
+        {deposit.awaitingRefundAmount && <p>Aguardando confirmação do valor devolvido.</p>}
+        <StatusBadge status={deposit.status} /><p>Creditado em: {dateTime(deposit.creditedAt)}</p>
+      </article>
+    )}
     <h3 className="pay-subheading">Itens do pagamento</h3>
     {details.items?.length ? <div className="pay-table-wrap"><table className="pay-detail-table"><thead><tr><th>Produto / serviço</th><th>Quantidade</th><th>Unitário</th><th>Total</th></tr></thead><tbody>{details.items.map((item) => <tr key={item.id}><td><strong>{item.name}</strong></td><td>{item.quantity}</td><td>{money(item.unitCents)}</td><td>{money(item.totalCents)}</td></tr>)}</tbody></table></div> : <Empty>Este pagamento não possui itens vinculados.</Empty>}
     <h3 className="pay-subheading">Identificação e encerramento</h3><div className="pay-facts"><Fact title="Gateway"><strong>{payment.gateway}</strong><small>{payment.gatewayEnvironment ?? "Ambiente não informado"}</small></Fact><Fact title="Identificador no gateway"><strong>{payment.gatewayPaymentId ?? "Não registrado"}</strong></Fact><Fact title="Cancelado em"><strong>{dateTime(payment.canceledAt)}</strong></Fact><Fact title="Estornado em"><strong>{dateTime(payment.refundedAt)}</strong></Fact></div>

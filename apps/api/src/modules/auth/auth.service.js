@@ -565,20 +565,15 @@ export async function register({
 }
 
 export async function completeCpf({ cpf, userId }) {
-  const user = await authRepository.findUserById(userId);
-
-  if (!user) {
-    throw new AppError("Usuario nao encontrado", 404);
-  }
-
-  const cpfOwner = await authRepository.findUserByCpf(cpf);
-
-  if (cpfOwner && cpfOwner.id !== userId) {
-    throw new AppError("Este CPF ja esta cadastrado", 409);
-  }
-
   try {
-    const updatedUser = await authRepository.transaction(async (repository) => {
+    const updatedUser = await authRepository.transaction(async (repository, database) => {
+      await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${userId} FOR UPDATE`;
+      const user = await repository.findAppUserById(userId);
+      if (!user) throw new AppError("Usuario nao encontrado", 404);
+      if (user.cpf === cpf) return user;
+      if (user.cpf || user.kyc?.cpf || user.nivel_kyc === "TIER_2") {
+        throw new AppError("Para corrigir o CPF cadastrado, fale com o suporte pelo Perfil.", 409);
+      }
       const savedUser = await repository.updateUserWithProfile(userId, { cpf });
       await repository.upsertUserKyc(
         userId,

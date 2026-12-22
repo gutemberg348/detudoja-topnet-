@@ -1,8 +1,11 @@
+import { prisma } from "../../config/prisma.js";
 import { systemSettingsRepository } from "../settings/system-settings.repository.js";
 
 export const withdrawalSettingsKey = "finance.withdrawals";
 
 export const defaultWithdrawalSettings = Object.freeze({
+  companyHourlyLimitCents: 500000,
+  companyDailyLimitCents: 500000,
   dailyLimitCents: 500000,
   enabled: true,
   fixedFeeCents: 0,
@@ -24,6 +27,8 @@ export function normalizeWithdrawalSettings(value = {}) {
   );
 
   return {
+    companyHourlyLimitCents: integer(value.companyHourlyLimitCents, defaultWithdrawalSettings.companyHourlyLimitCents),
+    companyDailyLimitCents: integer(value.companyDailyLimitCents, defaultWithdrawalSettings.companyDailyLimitCents),
     dailyLimitCents: Math.max(
       maximumCents,
       integer(value.dailyLimitCents, defaultWithdrawalSettings.dailyLimitCents),
@@ -42,14 +47,21 @@ export async function getWithdrawalSettings() {
 }
 
 export async function updateWithdrawalSettings(adminId, value) {
-  const settings = normalizeWithdrawalSettings(value);
+  return prisma.$transaction(async database => {
+    const previous = await lockOutflowSettings(database);
+    const settings = normalizeWithdrawalSettings({ ...previous, ...value });
+    await database.configuracaoSistema.upsert({
+      where: { chave: withdrawalSettingsKey },
+      create: { chave: withdrawalSettingsKey, valor_json: settings, atualizado_por_admin_id: adminId },
+      update: { valor_json: settings, atualizado_por_admin_id: adminId },
+    });
+    return settings;
+  }, { isolationLevel: "ReadCommitted" });
+}
 
-  await systemSettingsRepository.upsert({
-    adminId,
-    description: "Taxa, limites e aprovacao dos saques Pix solicitados no aplicativo.",
-    key: withdrawalSettingsKey,
-    value: settings,
-  });
-
-  return settings;
+export async function lockOutflowSettings(database) {
+  // One transaction lock for both queues and the admin switch, even before the setting exists.
+  await database.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(43117, 1)`;
+  const setting = await database.configuracaoSistema.findUnique({ where: { chave: withdrawalSettingsKey } });
+  return normalizeWithdrawalSettings(setting?.valor_json ?? {});
 }

@@ -639,7 +639,7 @@ export function CustomerOrderDetailsScreen({ navigation, route }) {
     Alert.alert(
       "Cancelar este pedido?",
       toBalance
-        ? "O pedido sera cancelado e o valor total ficara disponivel no Saldo Pix do aplicativo."
+        ? "O cashback e os demais saldos voltam às carteiras usadas. Se você pagou uma parte por Pix, ela entra no Saldo Pix."
         : order.customerCancellation?.originalDestination === "PIX_ORIGEM"
           ? "O pedido sera cancelado e o estorno sera solicitado para a conta Pix que fez o pagamento. A conclusao depende do prazo do banco."
           : "O pedido sera cancelado e o valor voltara para as carteiras usadas no pagamento.",
@@ -886,7 +886,7 @@ export function CustomerOrderDetailsScreen({ navigation, route }) {
                     {canCancelDirectly
                       ? "Como o pagamento ainda nao foi confirmado, o cancelamento e imediato."
                       : canChoosePaidCancellation
-                        ? "A loja ainda nao aceitou. Escolha no aviso da conversa se prefere continuar esperando, estorno na origem ou credito no Saldo Pix."
+                        ? "A loja ainda nao aceitou. Escolha no aviso da conversa se prefere continuar esperando, estorno na origem ou crédito nas carteiras do aplicativo."
                         : "Pedidos que ja entraram em atendimento sao analisados pelo suporte. A loja nao sera cancelada automaticamente por demora."}
                   </Text>
                 </View>
@@ -971,8 +971,8 @@ function CancellationChoiceCard({
           <Ionicons color={colors.card} name="wallet-outline" size={19} />
         </View>
         <View style={styles.refundOptionCopy}>
-          <Text style={styles.refundOptionTitle}>Receber no Saldo Pix</Text>
-          <Text style={styles.refundOptionText}>Credito imediato para usar novamente no aplicativo.</Text>
+          <Text style={styles.refundOptionTitle}>Receber no aplicativo</Text>
+          <Text style={styles.refundOptionText}>Cada saldo volta à carteira usada. A parte paga por Pix entra no Saldo Pix.</Text>
         </View>
         {loading ? (
           <ActivityIndicator color={colors.primaryDark} size="small" />

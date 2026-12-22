@@ -1,3 +1,6 @@
+import { Prisma } from "@prisma/client";
+import { canDispatchOutflow } from "../payments/outflow-budget.js";
+import { assertDepositRefundsCleared, userClearedForOutflow } from "../wallet-deposits/deposit-refund.service.js";
 import { emitWalletUpdated } from "../../realtime/socket.server.js";
 import { AppError } from "../../utils/errors.js";
 import { recordFinancialFailure } from "../monitoring/monitoring.service.js";
@@ -106,6 +109,46 @@ function withdrawalWalletSources(withdrawal) {
     amountCents: BigInt(source.amountCents),
     wallet: source.wallet,
   }));
+}
+
+const eligibleWithdrawalUser = {
+  ...userClearedForOutflow, status: "ATIVO", excluido_em: null, nivel_kyc: "TIER_2", kyc: { status: "APROVADO" },
+};
+
+async function hasIntactReservation(database, withdrawal) {
+  const sources = withdrawalWalletSources(withdrawal);
+  if (!sources.length || withdrawal.valor_liquido_centavos <= 0n || withdrawal.taxa_saque_centavos < 0n
+    || withdrawal.valor_liquido_centavos + withdrawal.taxa_saque_centavos !== withdrawal.valor_centavos
+    || sources.reduce((sum, source) => sum + source.amountCents, 0n) !== withdrawal.valor_centavos) return false;
+
+  const entries = await database.lancamentoCarteira.findMany({
+    where: { origem: "SAQUE", origem_id: withdrawal.id, tipo_lancamento: { in: ["BLOQUEIO", "DESBLOQUEIO"] } },
+    select: { carteira_id: true, usuario_id: true, valor_centavos: true, status: true, tipo_lancamento: true },
+  });
+  if (entries.length !== sources.length || !sources.every(({ wallet, amountCents }) =>
+    amountCents > 0n && wallet.usuario_id === withdrawal.usuario_id && wallet.status === "ATIVA"
+      && wallet.tipo_carteira.permite_saque && wallet.tipo_carteira.status === "ATIVO"
+      && entries.some(entry => entry.carteira_id === wallet.id && entry.usuario_id === withdrawal.usuario_id
+        && entry.tipo_lancamento === "BLOQUEIO" && entry.status === "BLOQUEADO" && entry.valor_centavos === amountCents)
+  )) return false;
+
+  // The blocked balance is pooled. Cover all outstanding withdrawals on each wallet,
+  // including historical single-wallet withdrawals with no source rows.
+  const ids = Prisma.join(sources.map(source => source.wallet.id));
+  const balances = await database.$queryRaw`SELECT id, saldo_bloqueado_centavos FROM carteiras
+    WHERE id IN (${ids}) ORDER BY id FOR UPDATE`;
+  const obligations = await database.$queryRaw`
+    SELECT carteira_id, SUM(amount)::bigint AS total FROM (
+      SELECT o.carteira_id, o.valor_centavos AS amount FROM saques_origens_carteira o
+      JOIN saques s ON s.id = o.saque_id WHERE o.carteira_id IN (${ids})
+        AND s.status IN ('SOLICITADO','EM_ANALISE','APROVADO','PROCESSANDO','EM_RECONCILIACAO')
+      UNION ALL
+      SELECT s.carteira_id, s.valor_centavos FROM saques s WHERE s.carteira_id IN (${ids})
+        AND s.status IN ('SOLICITADO','EM_ANALISE','APROVADO','PROCESSANDO','EM_RECONCILIACAO')
+        AND NOT EXISTS (SELECT 1 FROM saques_origens_carteira o WHERE o.saque_id = s.id)
+    ) reserves GROUP BY carteira_id`;
+  return balances.length === sources.length && balances.every(wallet =>
+    obligations.some(row => row.carteira_id === wallet.id && row.total <= wallet.saldo_bloqueado_centavos));
 }
 
 function sourceSignature(sources) {
@@ -395,7 +438,11 @@ export async function getWithdrawalOverview(userId) {
           status: account.status,
         }
       : null,
-    settings: { ...settings, gatewayAvailable: isPixGatewayEnabled("withdrawal") },
+    settings: {
+      enabled: settings.enabled, manualApproval: settings.manualApproval, dailyLimitCents: settings.dailyLimitCents,
+      fixedFeeCents: settings.fixedFeeCents, minimumCents: settings.minimumCents, maximumCents: settings.maximumCents,
+      gatewayAvailable: isPixGatewayEnabled("withdrawal"),
+    },
     identityVerified: user?.nivel_kyc === "TIER_2" && user?.kyc?.status === "APROVADO",
     wallets: wallets.map((wallet) => ({
       availableCents: cents(wallet.saldo_disponivel_centavos),
@@ -445,6 +492,7 @@ export async function requestWithdrawal(userId, data, { submitApproved = submitA
         throw new AppError("Conclua a verificacao KYC antes de solicitar um saque", 428);
       }
 
+      await assertDepositRefundsCleared(database, userId);
       const account = await repository.findBankAccount({
         where: {
           chave_pix: { not: null },
@@ -648,16 +696,23 @@ function withdrawalGatewayEnabled(record) {
 export async function submitApprovedWithdrawal(withdrawalId, { sendTransfer = createSicrediTransfer, gatewayEnabled = withdrawalGatewayEnabled } = {}) {
   const selected = await withdrawalRepository.findWithdrawalUnique({ where: { id: withdrawalId } });
   if (!selected || selected.status !== "APROVADO" || !gatewayEnabled(selected)) return null;
-  const claimed = await withdrawalRepository.updateWithdrawals({
-    data: { status: "PROCESSANDO", tentativas: { increment: 1 } },
-    where: { id: withdrawalId, status: "APROVADO" },
-  });
-  if (claimed.count !== 1) return null;
-
-  const withdrawal = await withdrawalRepository.findWithdrawalUnique({
-    include: withdrawalInclude,
-    where: { id: withdrawalId },
-  });
+  const withdrawal = await withdrawalRepository.transaction(async database => {
+    await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${selected.usuario_id} FOR UPDATE`;
+    await database.$queryRaw`SELECT id FROM saques WHERE id = ${withdrawalId} FOR UPDATE`;
+    const current = await database.saque.findFirst({
+      include: withdrawalInclude, where: { id: withdrawalId, status: "APROVADO", usuario: eligibleWithdrawalUser },
+    });
+    if (!current || !gatewayEnabled(current)) return null;
+    let hold = null;
+    if (!await hasIntactReservation(database, current)) hold = "Reserva do saque requer conferência financeira.";
+    else if (!await canDispatchOutflow(database, current.valor_liquido_centavos)) hold = "Aguardando liberação do envio pela tesouraria.";
+    const claim = await database.saque.updateMany({
+      data: hold ? { motivo_falha: hold } : { motivo_falha: null, status: "PROCESSANDO", tentativas: { increment: 1 } },
+      where: { id: withdrawalId, status: "APROVADO", usuario: eligibleWithdrawalUser },
+    });
+    return !hold && claim.count === 1 ? current : null;
+  }, { isolationLevel: "ReadCommitted" });
+  if (!withdrawal) return null;
   let dispatched = false;
   try {
     const transfer = withdrawal.gateway === "SICREDI" ? await sendTransfer(withdrawal, "withdrawal") : await createAsaasPixTransfer({
@@ -821,10 +876,10 @@ export async function processPendingWithdrawals({ batchSize = 25 } = {}) {
   const reconcileBefore = new Date(Date.now() - 30_000);
   const [approved, processing] = await Promise.all([
     withdrawalRepository.listWithdrawals({
-      orderBy: { aprovado_em: "asc" },
+      orderBy: [{ atualizado_em: "asc" }, { id: "asc" }],
       select: { id: true },
       take: batchSize,
-      where: { status: "APROVADO" },
+      where: { status: "APROVADO", usuario: eligibleWithdrawalUser },
     }),
     withdrawalRepository.listWithdrawals({
       orderBy: { atualizado_em: "asc" },
@@ -836,7 +891,8 @@ export async function processPendingWithdrawals({ batchSize = 25 } = {}) {
       },
     }),
   ]);
-  for (const item of approved) await submitApprovedWithdrawal(item.id);
   for (const item of processing) await reconcileWithdrawal(item.id);
+  if (!approved.length || !(await getWithdrawalSettings()).enabled) return { processed: 0, reconciled: processing.length };
+  for (const item of approved) await submitApprovedWithdrawal(item.id);
   return { processed: approved.length, reconciled: processing.length };
 }

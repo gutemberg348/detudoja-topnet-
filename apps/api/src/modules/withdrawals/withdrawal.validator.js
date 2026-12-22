@@ -31,6 +31,8 @@ export const rejectWithdrawalSchema = z.object({
 }).strict();
 
 export const updateWithdrawalSettingsSchema = z.object({
+  companyHourlyLimitCents: z.number().int().safe().nonnegative().optional(),
+  companyDailyLimitCents: z.number().int().safe().nonnegative().optional(),
   dailyLimitCents: z.coerce.number().int().positive(),
   enabled: z.coerce.boolean(),
   fixedFeeCents: z.coerce.number().int().min(0),

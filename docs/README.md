@@ -6,6 +6,8 @@ quando ela altera regra de negocio, banco, rota, tela, infraestrutura ou risco.
 
 ## Referencias por assunto
 
+- Para entender contas, vendas, pagamentos, divisão dos ganhos, saques e controles financeiros, consulte as [regras de negócio](regras-de-negocio.md).
+
 - `notificacoes.md`: disponibilidade persistente, fila push, permissoes,
   configuracao nativa e conferencia de avisos com o app fora da tela.
 

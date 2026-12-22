@@ -1794,6 +1794,8 @@ enum StatusDepositoCarteira {
   CANCELADO
   FALHOU
   EM_REVISAO
+  ESTORNADO
+  PARCIALMENTE_ESTORNADO
 }
 
 model DepositoCarteira {
@@ -1805,6 +1807,10 @@ model DepositoCarteira {
   valor_centavos              BigInt                 @db.BigInt
   taxa_processamento_centavos BigInt                 @default(0) @db.BigInt
   valor_liquido_centavos      BigInt                 @default(0) @db.BigInt
+  devolvido_centavos          BigInt                 @default(0)
+  recuperado_centavos         BigInt                 @default(0)
+  falta_recuperar_centavos    BigInt                 @default(0)
+  devolucao_a_conferir        Boolean                @default(false)
   status                      StatusDepositoCarteira @default(PENDENTE)
   creditado_em                DateTime?              @db.Timestamptz(3)
   criado_em                   DateTime               @default(now()) @db.Timestamptz(3)

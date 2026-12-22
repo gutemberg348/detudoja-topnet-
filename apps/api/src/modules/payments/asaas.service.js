@@ -13,6 +13,7 @@ import { assertPaymentMonthlyCpfLimit } from "../earnings/commercial-limit.servi
 import { releaseReservedOrderStock } from "../orders/order-stock.service.js";
 import { serializeOrder, serializeOrderMessage } from "../orders/orders.serializer.js";
 import { ensureAsaasCustomer } from "./asaas-customer.service.js";
+import { positiveAmountCents } from "../../utils/money.js";
 import { emitWalletDepositUpdate, settleWalletDepositPayment } from "../wallet-deposits/wallet-deposit.service.js";
 import {
   cancelChargePayment,
@@ -22,6 +23,7 @@ import {
 import {
   createAsaasPixPayment,
   deleteAsaasPayment,
+  getAsaasPaymentDetails,
   getAsaasPaymentStatus,
   getAsaasPixQrCode,
   isAsaasEnabled,
@@ -29,7 +31,7 @@ import {
   refundAsaasPayment,
 } from "./asaas.client.js";
 import { restorePaymentWalletCompositions } from "./payment-refund-wallet.service.js";
-import { isExternalPixGateway } from "./payment-gateway.js";
+import { gatewayEnvironment, isExternalPixGateway } from "./payment-gateway.js";
 import { recordSandboxApproval, sandboxApprovalEnabled } from "./sandbox-approval.js";
 
 const orderInclude = {
@@ -384,16 +386,37 @@ export async function reconcilePendingAsaasPayment(paymentId) {
   };
 }
 
+function completedAsaasRefundCents(payment) {
+  if (!Array.isArray(payment?.refunds)) return null;
+  const amounts = payment.refunds.filter(item => item?.status === "DONE").map(item => positiveAmountCents(item.value));
+  return amounts.length && !amounts.includes(null) ? amounts.reduce((sum, amount) => sum + amount, 0) : null;
+}
+
+async function reconcileAsaasDepositRefund(payment) {
+  const remote = await getAsaasPaymentDetails(payment.gateway_pagamento_id);
+  if (remote?.id !== payment.gateway_pagamento_id) throw new AppError("Depósito divergente na consulta Asaas", 409);
+  const full = remote.status === "REFUNDED";
+  const amount = completedAsaasRefundCents(remote);
+  if (!full && !amount) throw new AppError("Valor da devolução ainda não confirmado pelo Asaas", 409);
+  await processVerifiedPaymentEvent({
+    id: `deposit-refund-review:${payment.id}:${full ? "full" : amount}:${payment.atualizado_em.getTime()}`,
+    event: full ? "PAYMENT_REFUNDED" : "PAYMENT_PARTIALLY_REFUNDED", payment: remote,
+  }, "ASAAS", { refundReviewed: true });
+}
+
 export async function reconcilePendingAsaasPayments({ batchSize = 25 } = {}) {
   if (!isAsaasEnabled()) return { failed: [], reconciled: 0, scanned: 0, waiting: 0 };
 
   const payments = await asaasRepository.findPayments({
     orderBy: { atualizado_em: "asc" },
-    select: { id: true },
+    select: { id: true, gateway_pagamento_id: true, atualizado_em: true, deposito_carteira: { select: { devolucao_a_conferir: true } } },
     take: batchSize,
     where: {
       gateway: "ASAAS",
-      status: "EM_RECONCILIACAO",
+      OR: [
+        { status: "EM_RECONCILIACAO" },
+        { gateway_ambiente: gatewayEnvironment(), gateway_pagamento_id: { not: null }, deposito_carteira: { devolucao_a_conferir: true } },
+      ],
     },
   });
   const failed = [];
@@ -402,6 +425,15 @@ export async function reconcilePendingAsaasPayments({ batchSize = 25 } = {}) {
 
   for (const payment of payments) {
     try {
+      if (payment.deposito_carteira?.devolucao_a_conferir) {
+        try {
+          await reconcileAsaasDepositRefund(payment);
+          reconciled++;
+        } finally {
+          await asaasRepository.updatePayment({ where: { id: payment.id }, data: { atualizado_em: new Date() } });
+        }
+        continue;
+      }
       const result = await reconcilePendingAsaasPayment(payment.id);
       if (result.reconciled) reconciled += 1;
       else waiting += 1;
@@ -724,7 +756,7 @@ export async function processAsaasWebhook(payload) {
 // Sicredi callers must first query the authenticated bank API. The only local
 // exception is explicit, audited Sandbox approval supplied as an internal option
 // (never read from webhook payloads).
-export async function processVerifiedPaymentEvent(payload, gateway, { sandboxApproval } = {}) {
+export async function processVerifiedPaymentEvent(payload, gateway, { sandboxApproval, depositRefundCents, refundReviewed = false } = {}) {
   if (!isExternalPixGateway(gateway)) throw new AppError("Gateway invalido", 400);
   const eventId = String(payload?.id ?? "").trim();
   const event = String(payload?.event ?? "").trim();
@@ -801,8 +833,11 @@ export async function processVerifiedPaymentEvent(payload, gateway, { sandboxApp
       await recordSandboxApproval(database, payment?.id, sandboxApproval, event);
     }
 
+    if (gateway === "ASAAS" && event === "PAYMENT_PARTIALLY_REFUNDED") {
+      depositRefundCents = completedAsaasRefundCents(payload.payment);
+    }
     const walletDepositSettlement = payment
-      ? await settleWalletDepositPayment(database, payment.id, event)
+      ? await settleWalletDepositPayment(database, payment.id, event, depositRefundCents, refundReviewed || gateway === "SICREDI")
       : null;
     const settled = walletDepositSettlement ?? (payment
       ? await settleAsaasPayment(database, payment.id, event, gateway)

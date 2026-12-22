@@ -98,6 +98,10 @@ export function getAsaasPixQrCode(paymentId) {
   return asaasRequest(`/payments/${encodeURIComponent(paymentId)}/pixQrCode`);
 }
 
+export function getAsaasPaymentDetails(paymentId) {
+  return asaasRequest(`/payments/${encodeURIComponent(paymentId)}`);
+}
+
 export function getAsaasPaymentStatus(paymentId) {
   return asaasRequest(`/payments/${encodeURIComponent(paymentId)}/status`);
 }

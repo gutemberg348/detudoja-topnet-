@@ -31,7 +31,7 @@ export function createPayoutRepository(database = prisma) {
         where: { id: walletId },
       });
     },
-    transaction(work) { return database.$transaction(work); },
+    transaction(work, options) { return database.$transaction(work, options); },
     updateBankAccount(args) { return database.contaBancaria.update(args); },
     updateBankAccounts(args) { return database.contaBancaria.updateMany(args); },
     updateGatewayEvent(args) { return database.eventoGatewayPagamento.update(args); },

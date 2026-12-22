@@ -28,6 +28,8 @@ const defaultForm = {
 };
 
 const defaultWithdrawalForm = {
+  companyHourlyLimitCents: 500000,
+  companyDailyLimitCents: 500000,
   dailyLimitCents: 500000,
   enabled: true,
   fixedFeeCents: 0,
@@ -300,7 +302,9 @@ function WithdrawalsWorkspace({ form, isSaving, onChange, onSubmit }) {
     { key: "fixedFeeCents", label: "Taxa fixa", note: "Retida somente quando o Pix for confirmado." },
     { key: "minimumCents", label: "Saque minimo", note: "Menor valor bruto permitido por solicitacao." },
     { key: "maximumCents", label: "Saque maximo", note: "Maior valor bruto permitido por solicitacao." },
-    { key: "dailyLimitCents", label: "Limite diario", note: "Soma maxima reservada por usuario a cada dia." },
+    { key: "companyHourlyLimitCents", label: "Teto da empresa em 1 hora", note: "Compartilhado entre todos os saques e repasses." },
+    { key: "companyDailyLimitCents", label: "Teto da empresa em 24 horas", note: "Transferências em processamento ou conciliação ocupam os dois limites até a resolução." },
+    { key: "dailyLimitCents", label: "Limite diário por usuário", note: "Soma maxima reservada por usuario a cada dia." },
   ];
 
   return (
@@ -316,7 +320,7 @@ function WithdrawalsWorkspace({ form, isSaving, onChange, onSubmit }) {
 
       <form className="withdrawal-settings" onSubmit={onSubmit}>
         <div className="withdrawal-settings__switches">
-          <label><input checked={form.enabled} onChange={(event) => onChange((current) => ({ ...current, enabled: event.target.checked }))} type="checkbox" /><span><strong>Saques ativos</strong><small>Permite novas solicitacoes no aplicativo.</small></span></label>
+          <label><input checked={form.enabled} onChange={(event) => onChange((current) => ({ ...current, enabled: event.target.checked }))} type="checkbox" /><span><strong>Saques e repasses ativos</strong><small>Desative para pausar novos envios, inclusive os já aprovados. As consultas ao banco continuam.</small></span></label>
           <label><input checked={form.manualApproval} onChange={(event) => onChange((current) => ({ ...current, manualApproval: event.target.checked }))} type="checkbox" /><span><strong>Aprovacao manual</strong><small>Financeiro revisa antes de enviar ao gateway.</small></span></label>
         </div>
         <div className="withdrawal-settings__grid">

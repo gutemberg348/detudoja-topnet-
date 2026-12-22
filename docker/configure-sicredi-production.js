@@ -48,13 +48,26 @@ function assertWithdrawalEnvironment(current) {
   if (field(current, 'PAYMENTS_ENVIRONMENT') !== 'production' || field(current, 'PAYMENTS_PRIMARY_GATEWAY') !== 'SICREDI') {
     throw new ConfigError('Em apps/api/.env, confira PAYMENTS_ENVIRONMENT=production e PAYMENTS_PRIMARY_GATEWAY=SICREDI.');
   }
-  if (field(current, 'SICREDI_MULTIPAG_TRANSFER_ENABLED') === 'true' && field(current, 'SICREDI_MULTIPAG_ENV') !== 'production') {
+  const flag = 'SICREDI_MULTIPAG_TRANSFER_ENABLED';
+  const definitions = [...current.replace(/^\uFEFF/, '').matchAll(
+    /^[ \t]*(?:export[ \t]+)?SICREDI_MULTIPAG_TRANSFER_ENABLED[ \t]*=([^\r\n]*)/gm,
+  )];
+  const values = new Set(definitions.map(([, value]) => value));
+  const [transferEnabled] = values;
+  if (values.size > 1) {
+    throw new ConfigError(`Em apps/api/.env, ${flag} tem valores diferentes. Deixe false para ativar só saques, ou true para manter repasses habilitados.`);
+  }
+  if (values.size && !['true', 'false'].includes(transferEnabled)) {
+    throw new ConfigError(`Em apps/api/.env, defina ${flag} como true ou false, sem aspas nem espaços após o sinal de igual.`);
+  }
+  if (transferEnabled === 'true' && field(current, 'SICREDI_MULTIPAG_ENV') !== 'production') {
     throw new ConfigError('Confira SICREDI_MULTIPAG_ENV em apps/api/.env. Repasses estão habilitados com ambiente diferente de production.');
   }
+  return definitions.length > 1 ? { [flag]: transferEnabled } : {};
 }
 
 export function prepareWithdrawalEnv(current, credentials, payer) {
-  assertWithdrawalEnvironment(current);
+  const normalizedFlags = assertWithdrawalEnvironment(current);
   let pair;
   try {
     pair = readMultipagPair(credentials);
@@ -69,6 +82,7 @@ export function prepareWithdrawalEnv(current, credentials, payer) {
   if (!/^\d+$/.test(conta)) throw new ConfigError('Informe CONTA_COM_DV apenas com dígitos.');
   if (!/^\d{11}(\d{3})?$/.test(documento)) throw new ConfigError('Informe DOCUMENTO_PAGADOR com 11 ou 14 dígitos.');
   return mergeEnv(current, {
+    ...normalizedFlags,
     SICREDI_MULTIPAG_WITHDRAWAL_ENABLED: 'true', SICREDI_MULTIPAG_ENV: 'production',
     SICREDI_MULTIPAG_CLIENT_ID: clientId, SICREDI_MULTIPAG_CLIENT_SECRET: clientSecret,
     SICREDI_MULTIPAG_COOPERATIVA: cooperativa, SICREDI_MULTIPAG_CONTA: conta, SICREDI_MULTIPAG_DOCUMENTO: documento,

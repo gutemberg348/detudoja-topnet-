@@ -5,6 +5,7 @@ import { createAsaasPixPayment, getAsaasPixQrCode } from "../payments/asaas.clie
 import { isPixGatewayEnabled as isAsaasEnabled, selectPaymentGateway, gatewayEnvironment } from "../payments/payment-gateway.js";
 import { ensureAsaasCustomer } from "../payments/asaas-customer.service.js";
 import { calculateWalletDepositAmounts } from "./wallet-deposit.config.js";
+import { recoverDepositRefund } from "./deposit-refund.service.js";
 import { createWalletDepositRepository, walletDepositRepository } from "./wallet-deposit.repository.js";
 
 function asaasValue(cents) {
@@ -203,18 +204,19 @@ export async function createWalletDeposit(userId, { amountCents, idempotencyKey 
   return getWalletDeposit(userId, deposit.id);
 }
 
-export async function settleWalletDepositPayment(database, paymentId, event) {
+export async function settleWalletDepositPayment(database, paymentId, event, refundCents, refundReviewed = false) {
   const repository = createWalletDepositRepository(database);
-  const deposit = await repository.findFirstDeposit({
-    include: depositInclude,
-    where: { pagamento_id: paymentId },
-  });
-  if (!deposit) return null;
+  const owner = await repository.findFirstDeposit({ select: { usuario_id: true }, where: { pagamento_id: paymentId } });
+  if (!owner) return null;
+  await database.$queryRaw`SELECT id FROM usuarios WHERE id = ${owner.usuario_id} FOR UPDATE`;
+  let deposit = await repository.findFirstDeposit({ where: { pagamento_id: paymentId } });
+  const received = ["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED"].includes(event);
+  const refund = event === "PAYMENT_REFUNDED" || event === "PAYMENT_PARTIALLY_REFUNDED" || refundCents !== undefined;
 
-  if (["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED"].includes(event)) {
+  if (received && !deposit.creditado_em) {
     const claimed = await repository.updateDeposits({
       data: { creditado_em: new Date(), status: "CONFIRMADO" },
-      where: { id: deposit.id, status: "PENDENTE" },
+      where: { id: deposit.id, creditado_em: null, status: { in: ["PENDENTE", "EM_REVISAO"] } },
     });
     if (claimed.count !== 1) return { handled: true, walletUserIds: [] };
 
@@ -232,19 +234,38 @@ export async function settleWalletDepositPayment(database, paymentId, event) {
       valueCents: deposit.valor_liquido_centavos,
       walletCode: "saldo_pix",
     });
+    if (refund || deposit.devolucao_a_conferir || deposit.devolvido_centavos > 0n) {
+      deposit = await repository.findFirstDeposit({ where: { id: deposit.id } });
+    } else {
+      return { handled: true, walletUserIds: [deposit.usuario_id] };
+    }
+  }
+
+  if (refund || (received && (deposit.devolucao_a_conferir || deposit.devolvido_centavos > 0n))) {
+    let knownTotal = null;
+    if (event === "PAYMENT_REFUNDED") knownTotal = deposit.valor_centavos;
+    else if (Number.isSafeInteger(refundCents) && refundCents > 0 && BigInt(refundCents) <= deposit.valor_centavos) {
+      knownTotal = BigInt(refundCents);
+    }
+    const returned = knownTotal ?? deposit.devolvido_centavos;
+    const fullyReturned = returned === deposit.valor_centavos || deposit.devolvido_centavos === deposit.valor_centavos;
+    // A delayed partial webhook can contain an older snapshot. Only a bank lookup
+    // or a full reversal clears a review opened for an unspecified amount.
+    const needsReview = (refund && knownTotal === null)
+      || (deposit.devolucao_a_conferir && !(refundReviewed && knownTotal !== null));
+    await recoverDepositRefund(database, deposit, returned, needsReview);
+    await repository.updatePayments({ data: { status: fullyReturned ? "ESTORNADO" : "EM_DISPUTA" }, where: { id: paymentId } });
+    if (fullyReturned) {
+      await repository.updatePaymentCompositions({ data: { status: "ESTORNADO" }, where: { pagamento_id: paymentId, tipo_origem: "PIX" } });
+    }
     return { handled: true, walletUserIds: [deposit.usuario_id] };
   }
+  if (received) return { handled: true, walletUserIds: [] };
 
   if (["PAYMENT_DELETED", "PAYMENT_OVERDUE"].includes(event)) {
     await repository.updateDeposits({ data: { status: "CANCELADO" }, where: { id: deposit.id, status: "PENDENTE" } });
     await repository.updatePayments({ data: { cancelado_em: new Date(), status: "CANCELADO" }, where: { id: paymentId, status: { in: ["PENDENTE", "AGUARDANDO_PAGAMENTO", "EM_RECONCILIACAO"] } } });
     await repository.updatePaymentCompositions({ data: { status: "CANCELADO" }, where: { pagamento_id: paymentId, tipo_origem: "PIX" } });
-    return { handled: true, walletUserIds: [] };
-  }
-
-  if (["PAYMENT_REFUNDED", "PAYMENT_PARTIALLY_REFUNDED"].includes(event)) {
-    await repository.updateDeposits({ data: { status: "EM_REVISAO" }, where: { id: deposit.id, status: "CONFIRMADO" } });
-    await repository.updatePayments({ data: { status: "EM_DISPUTA" }, where: { id: paymentId, status: "PAGO" } });
     return { handled: true, walletUserIds: [] };
   }
 

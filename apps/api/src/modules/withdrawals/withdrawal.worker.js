@@ -1,3 +1,4 @@
+import { recoverOutstandingDepositRefunds } from "../wallet-deposits/deposit-refund.service.js";
 import { processPendingWithdrawals } from "./withdrawal.service.js";
 import {
   recordComponentFailure,
@@ -17,8 +18,8 @@ function isSchemaMismatch(error) {
 
 async function runCycle() {
   if (running || pausedForSchemaMismatch) return running;
-  running = processPendingWithdrawals()
-    .then((result) => recordComponentSuccess("withdrawals", result))
+  running = Promise.all([processPendingWithdrawals(), recoverOutstandingDepositRefunds()])
+    .then(([result]) => recordComponentSuccess("withdrawals", result))
     .catch((error) => {
       if (isSchemaMismatch(error)) {
         pausedForSchemaMismatch = true;

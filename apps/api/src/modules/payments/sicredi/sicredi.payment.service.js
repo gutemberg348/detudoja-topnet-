@@ -4,7 +4,7 @@ import { asaasRepository } from "../asaas.repository.js";
 import { processVerifiedPaymentEvent } from "../asaas.service.js";
 import { assertSicrediEnvironment } from "../payment-gateway.js";
 import { createSicrediPixClient, sicrediPixConfigFromEnv, sicrediTxidForPayment } from "./sicredi.pix.client.js";
-import { validateSicrediCharge, validateSicrediReceipt, validateSicrediRefund } from "./sicredi.validation.js";
+import { sicrediCents, validateSicrediCharge, validateSicrediReceipt, validateSicrediRefund } from "./sicredi.validation.js";
 
 export function createSicrediPaymentService({
   repository = asaasRepository, pixClient, settleEvent = processVerifiedPaymentEvent,
@@ -23,11 +23,11 @@ export function createSicrediPaymentService({
     assertEnvironment(payment, "receive");
     return payment;
   }
-  async function settle(payment, event, suffix) {
+  async function settle(payment, event, suffix, depositRefundCents) {
     return settleEvent({
       id: `sicredi:${payment.gateway_ambiente}:${payment.gateway_pagamento_id}:${suffix}`,
       event, payment: { id: payment.gateway_pagamento_id },
-    }, "SICREDI");
+    }, "SICREDI", { depositRefundCents });
   }
   async function saveCharge(payment, charge) {
     validateSicrediCharge(payment, charge, payment.gateway_dados_json?.receivingKey ?? receivingKey ?? sicrediPixConfigFromEnv().pixKey);
@@ -96,9 +96,17 @@ export function createSicrediPaymentService({
           data: { gateway_dados_json: { ...(payment.gateway_dados_json ?? {}), e2eId: receipt.endToEndId } },
           where: { id: payment.id, status: { in: ["AGUARDANDO_PAGAMENTO", "EM_RECONCILIACAO"] } },
         });
+        const amounts = (receipt.devolucoes ?? []).filter(item => item.status === "DEVOLVIDO")
+          .map(item => sicrediCents(item.valor));
+        const returnedCents = amounts.includes(null) ? null : amounts.reduce((sum, value) => sum + value, 0);
+        if (payment.deposito_carteira && amounts.length) {
+          // Credit and reverse together, even when the first receipt already contains a refund.
+          const review = payment.deposito_carteira.devolucao_a_conferir && returnedCents > 0
+            ? `:review:${payment.deposito_carteira.atualizado_em.getTime()}` : "";
+          await settle(payment, "PAYMENT_RECEIVED", `deposit-return:${receipt.endToEndId}:${returnedCents}${review}`, returnedCents);
+          return { gatewayStatus, checkedAt: new Date().toISOString() };
+        }
         await settle(payment, "PAYMENT_RECEIVED", `paid:${receipt.endToEndId}`);
-        const returnedCents = (receipt.devolucoes ?? []).filter((item) => item.status === "DEVOLVIDO")
-          .reduce((sum, item) => sum + Math.round(Number(item.valor) * 100), 0);
         if (returnedCents === Number(payment.valor_pago_pix_centavos)) {
           await settle(payment, "PAYMENT_REFUNDED", `returned:${receipt.endToEndId}`);
         } else if (returnedCents > 0) {
@@ -153,7 +161,10 @@ export function createSicrediPaymentService({
 
   async function reconcilePendingSicrediPayments({ batchSize = 25 } = {}) {
     const payments = await repository.findPayments({
-      where: { gateway: "SICREDI", status: { in: ["AGUARDANDO_PAGAMENTO", "EM_RECONCILIACAO", "EM_DISPUTA"] } },
+      where: { gateway: "SICREDI", OR: [
+        { status: { in: ["AGUARDANDO_PAGAMENTO", "EM_RECONCILIACAO", "EM_DISPUTA"] } },
+        { deposito_carteira: { devolucao_a_conferir: true } },
+      ] },
       orderBy: { atualizado_em: "asc" }, take: batchSize,
     });
     const failed = [];
